@@ -147,7 +147,7 @@ async function poll() {
 
 async function loadVoices() {
   const { voices } = await (await fetch('/api/voices')).json();
-  $('voice').innerHTML = voices.map(v => `<option value="${v.id}">${v.label}</option>`).join('');
+  $('voice').replaceChildren(...voices.map(v => new Option(v.label, v.id)));
 }
 
 function stopPlayback() {

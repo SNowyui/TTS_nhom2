@@ -1,4 +1,4 @@
-"""Launcher: starts the local backend and opens the UI.
+r"""Launcher: starts the local backend and opens the UI.
 
     VieNeuTTS.exe                 # auto: CUDA if present, otherwise CPU/ONNX
     VieNeuTTS.exe --backend cpu   # force CPU
@@ -67,19 +67,18 @@ def main() -> None:
     p.add_argument("--no-browser", action="store_true")
     args = p.parse_args()
 
+    from app.server import DATA, MODE, app
+
     url = f"http://{args.host}:{args.port}"
+    open_browser = MODE == "desktop" and not args.no_browser
 
     if already_running(args.host, args.port):
         print(f"[vieneu] already running at {url}")
-        if not args.no_browser:
+        if open_browser:
             webbrowser.open(url)
         return
 
     model_dir = Path(args.model_dir) if args.model_dir else bundled_model_dir()
-
-    # Imported after the environment below: huggingface_hub reads its offline
-    # flag once, when that module is first imported.
-    from app.server import DATA, app
 
     if model_dir is None and FROZEN:
         cached = DATA / "models" / "bundle"
@@ -101,7 +100,7 @@ def main() -> None:
     app.state.model_dir = model_dir
 
     print(f"[vieneu] backend={args.backend} models={source} -> {url}")
-    if not args.no_browser:
+    if open_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
 
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")

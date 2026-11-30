@@ -10,21 +10,32 @@ import asyncio
 import io
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
-import time
 import wave
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from starlette.concurrency import run_in_threadpool
 
-from .backend import SAMPLE_RATE, Backend, Runtime, Stream, detect_backend
+from .backend import (
+    SAMPLE_RATE,
+    Backend,
+    PresetVoiceProtected,
+    Runtime,
+    Stream,
+    VoiceLibraryError,
+    VoiceNameTaken,
+    VoiceNotFound,
+    VoiceReferenceError,
+    detect_backend,
+)
 from .download import ensure_models
 
 log = logging.getLogger("vieneu.app")
@@ -38,15 +49,19 @@ STREAM_POLL_SECONDS = 0.015
 def _user_data_dir() -> Path:
     """Writable state. Inside an installed app the bundle is read-only, so the
     cloned-voice library has to live under the user's profile."""
+    if configured := os.environ.get("VIENEU_DATA_DIR"):
+        return Path(configured).expanduser().resolve()
     if getattr(sys, "frozen", False):
         return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "VieNeuTTS"
     return Path(__file__).resolve().parents[1] / "data"
 
 
+MODE = os.environ.get("VIENEU_MODE", "desktop").strip().lower()
+if MODE not in {"desktop", "server"}:
+    raise ValueError("VIENEU_MODE must be 'desktop' or 'server'")
+
 DATA = _user_data_dir()
 VOICES_FILE = DATA / "user_voices.json"
-
-
 
 
 class State:
@@ -85,7 +100,8 @@ def _load(prefer: str, model_dir: Path | None) -> None:
         with STATE.lock:
             STATE.runtime = runtime
         runtime.load()
-        STATE.runtime.warmup()
+        runtime.load_voices(VOICES_FILE)
+        runtime.warmup()
         with STATE.lock:
             STATE.state = "ready"
         log.info("model ready: %s/%s in %.1fs", backend.engine, backend.device, runtime.load_seconds)
@@ -110,6 +126,19 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan)
 app.state.prefer = "auto"
 app.state.model_dir = None
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+VOICE_ERROR_STATUS = {
+    VoiceReferenceError: 400,
+    PresetVoiceProtected: 403,
+    VoiceNotFound: 404,
+    VoiceNameTaken: 409,
+}
+
+
+@app.exception_handler(VoiceLibraryError)
+async def voice_library_error(_request, exc: VoiceLibraryError):
+    return JSONResponse({"detail": str(exc)}, status_code=VOICE_ERROR_STATUS[type(exc)])
 
 
 class SpeechRequest(BaseModel):
@@ -118,12 +147,25 @@ class SpeechRequest(BaseModel):
     stream: bool = True
 
 
+class RenameVoiceRequest(BaseModel):
+    name: str
+
+
 def _ready() -> Runtime:
     if STATE.state == "error":
         raise HTTPException(503, f"model failed to load: {STATE.error}")
     if STATE.state != "ready" or STATE.runtime is None:
         raise HTTPException(425, "model still loading")
     return STATE.runtime
+
+
+def _voice_name(name: str) -> str:
+    name = name.strip()
+    if not name:
+        raise HTTPException(400, "empty name")
+    if name in {".", ".."} or "/" in name or "\\" in name:
+        raise HTTPException(400, "voice name cannot be a path")
+    return name
 
 
 @app.get("/")
@@ -136,6 +178,7 @@ def status():
     b = STATE.backend
     rt = STATE.runtime
     return {
+        "mode": MODE,
         "state": STATE.state,
         "engine": b.engine if b else None,
         "device": b.device if b else None,
@@ -207,24 +250,30 @@ def speech(req: SpeechRequest):
 
 
 @app.post("/api/voices")
-async def clone_voice(name: str = Form(...), audio: UploadFile = File(...)):
+def clone_voice(name: str = Form(...), audio: UploadFile = File(...)):
+    # FastAPI runs sync routes in its threadpool, including the copy and encode.
     rt = _ready()
-    name = name.strip()
-    if not name:
-        raise HTTPException(400, "empty name")
+    name = _voice_name(name)
     suffix = Path(audio.filename or "ref.wav").suffix or ".wav"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(await audio.read())
-        ref = tmp.name
-    try:
-        # Cloning runs the engine (denoise + speaker encoder + codes): ~20 s the
-        # first time. Off the event loop, or every other request — including the
-        # UI's own /api/status poll — stalls for that whole time.
-        await run_in_threadpool(rt.add_voice, name, ref, VOICES_FILE)
-    except Exception as exc:
-        raise HTTPException(400, f"could not clone voice: {exc}") from exc
-    finally:
-        Path(ref).unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(dir=DATA, prefix="voice-upload-") as directory:
+        ref = Path(directory) / f"reference{suffix}"
+        with ref.open("wb") as file:
+            shutil.copyfileobj(audio.file, file)
+        rt.add_voice(name, str(ref), VOICES_FILE)
+    return {"ok": True, "voices": rt.voices()}
+
+
+@app.patch("/api/voices/{voice_id:path}")
+def rename_voice(voice_id: str, req: RenameVoiceRequest):
+    rt = _ready()
+    rt.rename_voice(voice_id, _voice_name(req.name), VOICES_FILE)
+    return {"ok": True, "voices": rt.voices()}
+
+
+@app.delete("/api/voices/{voice_id:path}")
+def delete_voice(voice_id: str):
+    rt = _ready()
+    rt.delete_voice(voice_id, VOICES_FILE)
     return {"ok": True, "voices": rt.voices()}
 
 
