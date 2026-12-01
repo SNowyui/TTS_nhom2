@@ -16,11 +16,12 @@ Bản Tuần 1 để nhóm duyệt. Ví dụ dùng `http://127.0.0.1:8765`, đ�
 | Endpoint | Phản hồi `200 OK` |
 | --- | --- |
 | `GET /api/health` | `{"ok": true, "state": "ready"}`. Khi `state` là `loading` hoặc `error`, `ok` là `false` và HTTP vẫn trả `200`. |
-| `GET /api/status` | `mode`, `state`, `engine`, `device`, `precision`, `reason`, `gpu`, `load_seconds`, `sample_rate`, `voices`, `error` và `download`. |
+| `GET /api/status` | `mode`, `state`, `engine`, `device`, `precision`, `reason`, `gpu`, `load_seconds`, `sample_rate`, `voices`, `error`, `voice_library_error` và `download`. |
 
 - `state` nhận `loading`, `ready` hoặc `error`. `error` là chuỗi mô tả lỗi hoặc `null`.
 - `engine` nhận `onnx` hoặc `pytorch`, `device` nhận `cpu` hoặc `cuda`, và `precision` nhận `fp32`, `int8` hoặc `bf16/fp16`. Ba trường này có thể là `null` trước khi chọn xong backend. `reason` mô tả lý do chọn backend, `gpu` là tên GPU hoặc chuỗi rỗng, `load_seconds` là số giây nạp model hoặc `null`.
 - `sample_rate` là `48000`. `voices` là số giọng hiện có khi `ready`.
+- `voice_library_error` là thông báo khi thư viện giọng tùy chỉnh không đọc được, hoặc `null` khi bình thường. Model vẫn có thể ở trạng thái `ready` và tổng hợp bằng giọng hệ thống.
 - `download` có `active` (boolean), `done` và `total` (byte), `file` (tên tệp hoặc chuỗi rỗng), `error` (chuỗi hoặc `null`).
 
 ## Thư viện giọng
@@ -46,7 +47,11 @@ Bản Tuần 1 để nhóm duyệt. Ví dụ dùng `http://127.0.0.1:8765`, đ�
 
 Cả ba thao tác trả `200 OK` với `{"ok": true, "voices": [...]}`. Tên được cắt khoảng trắng đầu/cuối. Tên rỗng, `.`, `..` hoặc chứa `/` hay `\` trả `400`. Trùng ID hoặc bí danh giọng hệ thống, hay trùng ID giọng tùy chỉnh khác, trả `409`. Đổi tên về chính tên hiện tại trả `200`. Giọng hệ thống được bảo vệ bằng `403`, và sửa/xóa ID chưa tồn tại trả `404`. Tệp âm thanh SDK không xử lý được trả `400`.
 
+`POST /api/voices` nhận tệp `audio` tối đa **10 MiB** (10.485.760 byte). Tổng body multipart được phép thêm 64 KiB cho biểu mẫu và metadata. Vượt một trong hai giới hạn trả `413` với `{"detail": "audio upload is too large"}`.
+
 Giọng tùy chỉnh được nạp lại từ `user_voices.json` khi khởi động. Dùng một tiến trình ứng dụng cho mỗi `VIENEU_DATA_DIR` để các thao tác ghi thư viện được tuần tự hóa.
+
+Nếu `user_voices.json` bị hỏng, sai cấu trúc hoặc không đọc được, ứng dụng giữ nguyên tệp, tiếp tục cung cấp giọng hệ thống và trả `503` cho các thao tác tạo, sửa hoặc xóa giọng. Để khôi phục, sửa tệp hoặc thay bằng bản sao hợp lệ rồi khởi động lại. Khi cần tạo thư viện mới, có thể chuyển bản hỏng sang một vị trí lưu riêng trước khi khởi động lại.
 
 ## Tổng hợp giọng nói
 
@@ -78,3 +83,22 @@ Các API về giọng và tổng hợp yêu cầu model sẵn sàng. Model đang
 | `GET` và `PATCH /api/settings` | Đọc và cập nhật một phần cấu hình. TTS-4 chốt danh sách trường và giá trị mặc định của `settings.json`. |
 
 Các mục trên đang chờ nhóm duyệt. Với chế độ server, phần triển khai xác thực dự kiến nhận `X-API-Key`, trả `401` khi thiếu hoặc sai khóa nếu đã bật xác thực, cấu hình danh sách origin CORS, và trả `429` khi hàng đợi CPU đầy. Hiện `VIENEU_MODE=server` chỉ tác động tới việc mở trình duyệt và giá trị `mode` trong trạng thái.
+
+### Dữ liệu TXT/SRT để TTS-1 và TTS-3 cùng duyệt
+
+TXT và SRT dùng UTF-8 và chấp nhận BOM. Batch có thể dùng trực tiếp hai kiểu đầu ra trong bảng. [Mã parser của TTS-3](https://github.com/SNowyui/vieneu-tts-app/blob/e47854156bda060b8596a6fdad120f2c438731b2/app/text_proc.py)
+
+| Định dạng | Dữ liệu trả về từ parser | Đơn vị tiến độ đề xuất |
+| --- | --- | --- |
+| TXT | `parse_txt()` trả `list[str]` theo thứ tự xuất hiện, sau khi chuẩn hóa và chia đoạn. Mỗi đoạn tối đa `max_chars`, mặc định 250 ký tự. | Một đoạn văn bản. |
+| SRT | `parse_srt()` trả danh sách mục có `index` (số thứ tự gốc), `start_ms`, `end_ms` và `text` đã chuẩn hóa. | Một mục phụ đề. |
+
+Ví dụ một mục SRT sau khi phân tích.
+
+```json
+{"index": 1, "start_ms": 1000, "end_ms": 4000, "text": "Xin chào!"}
+```
+
+- `start_ms` và `end_ms` là số nguyên tính bằng mili giây kể từ đầu tài liệu. `00:00:01,000 --> 00:00:04,000` tương ứng từ 1.000 đến 4.000 ms. Parser yêu cầu `end_ms > start_ms`. Hợp đồng đề xuất giữ thứ tự gốc của parser và diễn giải mốc thời gian theo khoảng `[start_ms, end_ms)`.
+- Đề xuất đọc và kiểm tra tệp trước khi trả `202`. Trả `400` với `{"detail": "thông báo"}` khi tệp sai định dạng, không giải mã được UTF-8, SRT sai cú pháp/thời gian hoặc không có nội dung có thể đọc. Trả `422` khi thiếu trường multipart hoặc trường yêu cầu sai schema. Lỗi lưu hoặc đọc tệp tạm phía máy chủ trước khi tạo job trả `500`.
+- Nếu phát sinh lỗi sau khi đã nhận job, `GET /api/batch/{id}` vẫn trả `200` với `state: "error"` và trường `error` mô tả nguyên nhân. Cách ghép khi các mục phụ đề chồng thời gian hoặc âm thanh dài hơn khung phụ đề là mục cần TTS-1 và TTS-3 thống nhất trước khi tích hợp đầu ra WAV.
