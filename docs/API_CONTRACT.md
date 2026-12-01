@@ -8,8 +8,17 @@ Bản Tuần 1 để nhóm duyệt. Ví dụ dùng `http://127.0.0.1:8765`, đ�
 | --- | --- |
 | `VIENEU_MODE` | Nhận `desktop` (mặc định) hoặc `server`. `run.py` tự mở trình duyệt ở `desktop` trừ khi có `--no-browser`. `server` chạy không mở trình duyệt. Chọn địa chỉ lắng nghe bằng `--host`. |
 | `VIENEU_DATA_DIR` | Ghi đè thư mục dữ liệu. Đường dẫn tương đối tính từ thư mục làm việc. Mặc định là `data/` trong checkout khi chạy từ mã nguồn hoặc `%LOCALAPPDATA%\VieNeuTTS` trong bản đóng gói. Thư mục này chứa thư viện `user_voices.json`, tệp tham chiếu tạm và model do bản thin tải xuống. |
+| `VIENEU_API_KEY` | Không đặt hoặc để rỗng thì tắt xác thực. Trong `server` mode, nếu có giá trị thì mọi `/api/*` trừ `/api/health` yêu cầu header `X-API-Key` khớp chính xác. Khóa không được ghi vào log hoặc phản hồi. |
+| `VIENEU_CORS_ORIGINS` | Danh sách origin trình duyệt được phép, phân cách bằng dấu phẩy (ví dụ `https://app.example,https://admin.example`). Mặc định rỗng, không cho phép cross-origin. Không thêm dấu `/` sau hostname. |
+| `VIENEU_CPU_QUEUE_SIZE` | Số request được chờ ngoài một request CPU đang chạy; mặc định `4`, nhận số nguyên không âm. Áp dụng cho `POST /api/speech` và `POST /api/voices` trong server mode trên CPU. Hết chỗ trả `429` và `Retry-After: 1`; `0` chỉ nhận tối đa một request tại một thời điểm. |
 
 `GET /` trả giao diện HTML. Đặt tài nguyên giao diện trong `app/static/` và tham chiếu qua `/static/<đường-dẫn-tương-đối>`.
+
+Docker CPU: chạy `docker compose -f docker/docker-compose.yml up --build -d`.
+`VIENEU_API_KEY` là tùy chọn trong Compose; nếu bỏ trống thì API không xác thực,
+chỉ nên dùng trong mạng tin cậy. Model cache và dữ liệu giọng được lưu trong
+named volumes. Khi công khai dịch vụ, bắt buộc cấu hình khóa và dùng reverse
+proxy có TLS.
 
 ## Trạng thái
 
@@ -72,6 +81,12 @@ Nếu `user_voices.json` bị hỏng, sai cấu trúc hoặc không đọc đư�
 
 Các API về giọng và tổng hợp yêu cầu model sẵn sàng. Model đang tải trả `425`, model tải lỗi trả `503`. Lỗi do ứng dụng kiểm tra có dạng `{"detail": "thông báo"}`. Dữ liệu yêu cầu sai schema hoặc thiếu trường bắt buộc trả `422` với `detail` là mảng lỗi của FastAPI.
 
+Trong `server` mode khi xác thực được bật, thiếu hoặc sai `X-API-Key` trả `401`
+với `WWW-Authenticate: ApiKey`. Hàng đợi CPU đầy trả `429` với header
+`Retry-After: 1`. `/api/health` không yêu cầu khóa để Docker có thể kiểm tra
+liveness. CORS chỉ cho các origin trong `VIENEU_CORS_ORIGINS`; `OPTIONS`
+preflight không cần API key.
+
 ## Đề xuất API để nhóm thống nhất cho Tuần 2
 
 | Endpoint | Yêu cầu và phản hồi đề xuất |
@@ -81,8 +96,6 @@ Các API về giọng và tổng hợp yêu cầu model sẵn sàng. Model đang
 | `GET /api/batch/{id}/result` | Trả `audio/wav` hoặc `application/zip` khi kết quả sẵn sàng. Tác vụ chưa có kết quả trả `409`, ID chưa tồn tại trả `404`. |
 | `DELETE /api/batch/{id}` | Yêu cầu hủy tác vụ đang chờ hoặc đang chạy, trả `202` khi nhận yêu cầu. Client đọc `GET /api/batch/{id}` để xác nhận `cancelled`. |
 | `GET` và `PATCH /api/settings` | Đọc và cập nhật một phần cấu hình. TTS-4 chốt danh sách trường và giá trị mặc định của `settings.json`. |
-
-Các mục trên đang chờ nhóm duyệt. Với chế độ server, phần triển khai xác thực dự kiến nhận `X-API-Key`, trả `401` khi thiếu hoặc sai khóa nếu đã bật xác thực, cấu hình danh sách origin CORS, và trả `429` khi hàng đợi CPU đầy. Hiện `VIENEU_MODE=server` chỉ tác động tới việc mở trình duyệt và giá trị `mode` trong trạng thái.
 
 ### Dữ liệu TXT/SRT để TTS-1 và TTS-3 cùng duyệt
 
@@ -102,3 +115,5 @@ Ví dụ một mục SRT sau khi phân tích.
 - `start_ms` và `end_ms` là số nguyên tính bằng mili giây kể từ đầu tài liệu. `00:00:01,000 --> 00:00:04,000` tương ứng từ 1.000 đến 4.000 ms. Parser yêu cầu `end_ms > start_ms`. Hợp đồng đề xuất giữ thứ tự gốc của parser và diễn giải mốc thời gian theo khoảng `[start_ms, end_ms)`.
 - Đề xuất đọc và kiểm tra tệp trước khi trả `202`. Trả `400` với `{"detail": "thông báo"}` khi tệp sai định dạng, không giải mã được UTF-8, SRT sai cú pháp/thời gian hoặc không có nội dung có thể đọc. Trả `422` khi thiếu trường multipart hoặc trường yêu cầu sai schema. Lỗi lưu hoặc đọc tệp tạm phía máy chủ trước khi tạo job trả `500`.
 - Nếu phát sinh lỗi sau khi đã nhận job, `GET /api/batch/{id}` vẫn trả `200` với `state: "error"` và trường `error` mô tả nguyên nhân. Cách ghép khi các mục phụ đề chồng thời gian hoặc âm thanh dài hơn khung phụ đề là mục cần TTS-1 và TTS-3 thống nhất trước khi tích hợp đầu ra WAV.
+
+Các endpoint batch và settings trong bảng trên vẫn đang chờ nhóm duyệt.

@@ -1,0 +1,36 @@
+
+FROM python:3.11-slim
+
+# Thư mục làm việc bên trong container
+WORKDIR /app
+
+# Cài các thư viện hệ thống cần thiết
+RUN apt-get update && apt-get install -y \
+    libgomp1 \
+    libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Sao chép danh sách thư viện
+COPY requirements.txt .
+
+# Cài thư viện Python
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
+
+# Sao chép toàn bộ source code
+COPY . .
+
+# Thiết lập môi trường
+ENV PYTHONUNBUFFERED=1
+ENV HF_HOME=/models/huggingface
+ENV HF_HUB_DISABLE_SYMLINKS=1
+ENV VIENEU_BACKEND_MODE=cpu
+
+# Tạo thư mục lưu dữ liệu
+RUN mkdir -p /app/data /models/huggingface
+
+# Mở cổng ứng dụng
+EXPOSE 8765
+
+# Khởi chạy ứng dụng
+CMD ["python", "run.py", "--host", "0.0.0.0", "--port", "8765", "--no-browser", "--backend", "cpu"]

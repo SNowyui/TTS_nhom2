@@ -1,0 +1,17 @@
+
+services:
+  vieneu-tts:
+    build: .
+    container_name: vieneu-tts-app
+
+    ports:
+      - "8765:8765"
+
+    volumes:
+      - ./data:/app/data
+      - vieneu-models:/models/huggingface
+
+    restart: unless-stopped
+
+volumes:
+  vieneu-models:
