@@ -4,57 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>VieNeu TTS</title>
-<style>
-  :root {
-    --bg: #0e1116; --panel: #161b24; --panel-2: #1d2430; --line: #2a3342;
-    --text: #e6ebf2; --muted: #8b98ab; --accent: #5eead4; --danger: #f87171;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--text); min-height: 100vh;
-    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  }
-  .wrap { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
-  header { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
-  h1 { font-size: 19px; margin: 0; font-weight: 650; letter-spacing: -.2px; }
-  .pill {
-    margin-left: auto; display: inline-flex; align-items: center; gap: 7px;
-    background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px;
-    padding: 5px 12px; font-size: 12.5px; color: var(--muted);
-  }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; }
-  .dot.ready { background: var(--accent); }
-  .dot.error { background: var(--danger); }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
-  textarea {
-    width: 100%; min-height: 132px; resize: vertical; background: var(--panel-2);
-    color: var(--text); border: 1px solid var(--line); border-radius: 10px;
-    padding: 12px 14px; font: inherit; outline: none;
-  }
-  textarea:focus { border-color: #3d4b60; }
-  .row { display: flex; gap: 10px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
-  #fname { flex: 1 1 260px; min-width: 200px; }
-  select, input[type=text] {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 10px; padding: 9px 12px; font: inherit; outline: none;
-  }
-  select { min-width: 210px; }
-  button {
-    background: var(--accent); color: #06231f; border: 0; border-radius: 10px;
-    padding: 10px 18px; font: inherit; font-weight: 650; cursor: pointer;
-  }
-  button:disabled { opacity: .45; cursor: not-allowed; }
-  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 500; }
-  .meta { margin-left: auto; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-  .bar { height: 3px; background: var(--panel-2); border-radius: 2px; overflow: hidden; margin-top: 16px; }
-  .bar > i { display: block; height: 100%; width: 0%; background: var(--accent); transition: width .15s linear; }
-  .hint { color: var(--muted); font-size: 12.5px; margin-top: 10px; }
-  .err { color: var(--danger); font-size: 13px; margin-top: 10px; white-space: pre-wrap; }
-  details { margin-top: 22px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 13.5px; }
-  .clone { margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-  input[type=file] { color: var(--muted); font-size: 13px; }
-</style>
+<link rel="stylesheet" href="/static/css/tokens.css" />
+<link rel="stylesheet" href="/static/css/base.css" />
+<link rel="stylesheet" href="/static/css/components.css" />
+<link rel="stylesheet" href="/static/css/sections.css" />
 </head>
 <body>
 <div class="wrap">
@@ -63,158 +16,117 @@
     <div class="pill" id="pill"><span class="dot" id="dot"></span><span id="pillText">starting…</span></div>
   </header>
 
-  <div class="card">
-    <textarea id="text" placeholder="Nhập văn bản cần đọc…">Xin chào, đây là bản thử nghiệm chuyển văn bản thành giọng nói ngay trên máy.</textarea>
-    <div class="row">
-      <select id="voice" aria-label="Voice"></select>
-      <button id="go">Generate</button>
-      <button id="stop" class="ghost" disabled>Stop</button>
-      <span class="meta" id="meta"></span>
-    </div>
-    <div class="row">
-      <label class="hint" for="fname">File name</label>
-      <input type="text" id="fname" spellcheck="false" autocomplete="off" />
-      <button id="save" class="ghost">Save WAV</button>
-    </div>
-    <div class="bar"><i id="prog"></i></div>
-    <div class="hint" id="hint">Streams as it generates — audio starts before the sentence is finished.</div>
-    <div class="err" id="err"></div>
+  <nav class="tab-bar" role="tablist" aria-label="Main sections">
+    <button class="tab-btn" role="tab" data-tab="tts" aria-selected="true">TTS</button>
+    <button class="tab-btn" role="tab" data-tab="batch" aria-selected="false">Doc/SRT</button>
+    <button class="tab-btn" role="tab" data-tab="voices" aria-selected="false">Voice Library</button>
+    <button class="tab-btn" role="tab" data-tab="settings" aria-selected="false">Settings</button>
+  </nav>
 
-    <details>
-      <summary>Clone a voice from a 3–8 s clip</summary>
-      <div class="clone">
-        <input type="text" id="cloneName" placeholder="Voice name" />
-        <input type="file" id="cloneFile" accept="audio/*" />
-        <button id="cloneBtn" class="ghost">Add voice</button>
-        <span class="meta" id="cloneMsg"></span>
+  <section class="tab-panel is-active" data-tab-panel="tts">
+    <div class="card">
+      <textarea id="text" placeholder="Nhập văn bản cần đọc…">Xin chào, đây là bản thử nghiệm chuyển văn bản thành giọng nói ngay trên máy.</textarea>
+      <div class="row">
+        <select id="voice" aria-label="Voice"></select>
+        <button id="go">Generate</button>
+        <button id="stop" class="ghost" disabled>Stop</button>
+        <span class="meta" id="meta"></span>
       </div>
-    </details>
+      <div class="row">
+        <label class="hint" for="fname">File name</label>
+        <input type="text" id="fname" spellcheck="false" autocomplete="off" />
+        <button id="save" class="ghost">Save WAV</button>
+      </div>
+      <div class="bar"><i id="prog"></i></div>
+      <div class="hint" id="hint">Streams as it generates — audio starts before the sentence is finished.</div>
+      <div class="err" id="err"></div>
+
+      <details>
+        <summary>Clone a voice from a 3–8 s clip</summary>
+        <div class="clone">
+          <input type="text" id="cloneName" placeholder="Voice name" />
+          <input type="file" id="cloneFile" accept="audio/*" />
+          <button id="cloneBtn" class="ghost">Add voice</button>
+          <span class="meta" id="cloneMsg"></span>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section class="tab-panel" data-tab-panel="batch">
+  <div class="card">
+    <h2>Doc / SRT</h2>
+    <div class="row" style="margin-bottom: 10px;">
+      <input type="file" id="batchFile" accept=".txt,.srt" />
+      <button id="batchParseBtn" class="ghost" type="button">Parse / Split</button>
+      <button id="batchStartBtn" type="button">Start Batch</button>
+      <button id="batchStopBtn" class="ghost" type="button" disabled>Stop</button>
+      <span class="meta" id="batchMeta">0 items</span>
+    </div>
+    <textarea id="batchInput" placeholder="Chọn file .txt / .srt hoặc dán nội dung văn bản / phụ đề vào đây…"></textarea>
+    <div class="err" id="batchErr"></div>
   </div>
+
+  <div class="card" style="margin-top: 14px;">
+    <h3>Danh sách đoạn xử lý</h3>
+    <div id="batchList">
+      <span class="hint">Chưa có đoạn nào. Hãy nhập hoặc tải file rồi bấm Parse / Split.</span>
+    </div>
+  </div>
+</section>
+
+  <section class="tab-panel" data-tab-panel="voices">
+  <div class="card">
+    <h2>Voice Library</h2>
+    <div class="row" style="margin-bottom: 12px;">
+      <input type="text" id="voiceSearch" placeholder="Tìm theo tên hoặc mô tả giọng…" />
+      <button id="refreshVoicesBtn" class="ghost" type="button">Refresh</button>
+    </div>
+    <div id="voiceLibraryList" class="voice-grid">
+      <span class="hint">Đang tải danh sách giọng…</span>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top: 14px;">
+    <h3>Clone a voice from a 3–8 s clip</h3>
+    <div class="clone">
+      <input type="text" id="libCloneName" placeholder="Voice name" />
+      <input type="file" id="libCloneFile" accept="audio/*" />
+      <button id="libCloneBtn" class="ghost" type="button">Add voice</button>
+      <span class="meta" id="libCloneMsg"></span>
+    </div>
+  </div>
+</section>
+
+<section class="tab-panel" data-tab-panel="settings">
+  <div class="card">
+    <h2>Settings</h2>
+    <div class="row">
+      <label class="hint" for="settingSavePicker">Dùng hộp thoại Save File Picker (nếu trình duyệt hỗ trợ)</label>
+      <input type="checkbox" id="settingSavePicker" />
+    </div>
+    <div class="row">
+      <label class="hint" for="settingAutoClearErr">Tự xóa lỗi cũ khi bấm Generate</label>
+      <input type="checkbox" id="settingAutoClearErr" />
+    </div>
+    <div class="row">
+      <label class="hint" for="settingRememberTab">Ghi nhớ tab đang mở khi tải lại trang</label>
+      <input type="checkbox" id="settingRememberTab" />
+    </div>
+    <div class="row" style="margin-top: 10px;">
+      <button id="resetSettingsBtn" class="ghost" type="button">Reset defaults</button>
+      <span class="meta" id="settingsMsg"></span>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top: 14px;">
+    <h3>Runtime & System Info</h3>
+    <pre id="runtimeInfo" class="hint" style="white-space: pre-wrap; margin: 0;">Đang tải thông tin…</pre>
+  </div>
+</section>
 </div>
 
 <script>
-const $ = (id) => document.getElementById(id);
-const ctx = new AudioContext({ sampleRate: 48000 });
-let sources = [], nextTime = 0, busy = false, abort = null;
-
-function setPill(state, text) {
-  $('dot').className = 'dot ' + (state === 'ready' ? 'ready' : state === 'error' ? 'error' : '');
-  $('pillText').textContent = text;
-}
-
-async function poll() {
-  try {
-    const s = await (await fetch('/api/status')).json();
-    if (s.state === 'ready') {
-      const dev = s.device === 'cuda' ? `GPU · ${s.gpu || 'CUDA'}` : 'CPU';
-      setPill('ready', `${dev} · ${s.voices} voices`);
-      $('pill').title = `${s.reason} · ${s.engine} ${s.precision}`
-        + (s.load_seconds ? ` · loaded in ${s.load_seconds}s` : '');
-      if (!busy) $('go').disabled = false;
-      if ($('hint').dataset.loading) {
-        $('hint').dataset.loading = '';
-        $('hint').textContent = 'Streams as it generates — audio starts before the sentence is finished.';
-        $('prog').style.width = '0%';
-      }
-      if (!$('voice').options.length) await loadVoices();
-      return;
-    }
-    if (s.state === 'error') {
-      setPill('error', 'model failed to load');
-      $('err').textContent = (s.download && s.download.error) || s.error || 'unknown error';
-      return;
-    }
-    const dl = s.download || {};
-    if (dl.active) {
-      const pct = dl.total ? Math.floor(dl.done / dl.total * 100) : 0;
-      setPill('loading', `downloading model… ${pct}%`);
-      $('prog').style.width = pct + '%';
-      $('hint').dataset.loading = '1';
-      $('hint').textContent =
-        `${(dl.done / 1e6).toFixed(0)} / ${(dl.total / 1e6).toFixed(0)} MB — first run only, next launches are instant`;
-    } else {
-      setPill('loading', 'loading model…');
-      $('hint').dataset.loading = '1';
-      $('hint').textContent = 'loading the model into memory…';
-    }
-    $('go').disabled = true;
-    setTimeout(poll, 700);
-  } catch {
-    setPill('loading', 'backend offline');
-    setTimeout(poll, 1200);
-  }
-}
-
-async function loadVoices() {
-  const { voices } = await (await fetch('/api/voices')).json();
-  $('voice').innerHTML = voices.map(v => `<option value="${v.id}">${v.label}</option>`).join('');
-}
-
-function stopPlayback() {
-  sources.forEach(s => { try { s.stop(); } catch {} });
-  sources = []; nextTime = 0;
-}
-
-async function speak() {
-  const text = $('text').value.trim();
-  if (!text || busy) return;
-  $('err').textContent = '';
-  busy = true; $('go').disabled = true; $('stop').disabled = false;
-  $('prog').style.width = '0%';
-  stopPlayback();
-  await ctx.resume();
-  abort = new AbortController();
-  const t0 = performance.now();
-  let first = 0, samples = 0, carry = new Uint8Array(0);
-
-  try {
-    const res = await fetch('/api/speech', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, voice: $('voice').value, stream: true }),
-      signal: abort.signal,
-    });
-    if (!res.ok) throw new Error((await res.text()) || res.statusText);
-
-    const reader = res.body.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!first) {
-        first = performance.now() - t0;
-        $('hint').textContent = `first audio in ${Math.round(first)} ms`;
-      }
-      // fetch may split the body at ANY byte; an Int16 view needs an even
-      // length, so carry the odd trailing byte into the next chunk.
-      const merged = new Uint8Array(carry.length + value.length);
-      merged.set(carry);
-      merged.set(value, carry.length);
-      const even = merged.length & ~1;
-      carry = merged.slice(even);
-      if (!even) continue;
-      const i16 = new Int16Array(merged.buffer, 0, even >> 1);
-      const f32 = new Float32Array(i16.length);
-      for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
-      const buf = ctx.createBuffer(1, f32.length, 48000);
-      buf.copyToChannel(f32, 0);
-      const src = ctx.createBufferSource();
-      src.buffer = buf; src.connect(ctx.destination);
-      const at = Math.max(ctx.currentTime + 0.04, nextTime);
-      src.start(at);
-      nextTime = at + buf.duration;
-      sources.push(src);
-      samples += i16.length;
-      $('prog').style.width = Math.min(100, (samples / 48000) * 12) + '%';
-      $('meta').textContent = `${(samples / 48000).toFixed(1)} s generated`;
-    }
-  } catch (e) {
-    if (e.name !== 'AbortError') $('err').textContent = e.message;
-  } finally {
-    busy = false; $('go').disabled = false; $('stop').disabled = true;
-    $('prog').style.width = '100%';
-  }
-}
-
 // <filename-utils>
 function defaultWavName(d = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
@@ -235,73 +147,7 @@ function cleanWavName(raw, fallback = defaultWavName()) {
   return n;
 }
 // </filename-utils>
-
-async function saveWav() {
-  const text = $('text').value.trim();
-  if (!text) return;
-  const fname = cleanWavName($('fname').value);
-  $('fname').value = fname;
-
-  // Pick the destination BEFORE rendering: the file picker needs the click's
-  // user activation, which a multi-second render would consume.
-  let handle = null;
-  if (window.showSaveFilePicker) {
-    try {
-      handle = await window.showSaveFilePicker({
-        suggestedName: fname,
-        types: [{ description: 'WAV audio', accept: { 'audio/wav': ['.wav'] } }],
-      });
-    } catch (e) {
-      if (e.name === 'AbortError') { $('meta').textContent = 'cancelled'; return; }
-    }
-  }
-
-  $('meta').textContent = 'rendering…';
-  try {
-    const res = await fetch('/api/speech', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, voice: $('voice').value, stream: false }),
-    });
-    if (!res.ok) throw new Error((await res.text()) || res.statusText);
-    const blob = await res.blob();
-    if (handle) {
-      const w = await handle.createWritable();
-      await w.write(blob);
-      await w.close();
-      $('meta').textContent = `saved ${handle.name}`;
-      return;
-    }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = fname; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    $('meta').textContent = `saved ${fname}`;
-  } catch (e) { $('err').textContent = e.message; }
-}
-
-async function clone() {
-  const name = $('cloneName').value.trim();
-  const file = $('cloneFile').files[0];
-  if (!name || !file) { $('cloneMsg').textContent = 'need a name and a clip'; return; }
-  $('cloneMsg').textContent = 'cloning…';
-  const fd = new FormData();
-  fd.append('name', name); fd.append('audio', file);
-  try {
-    const res = await fetch('/api/voices', { method: 'POST', body: fd });
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.detail || res.statusText);
-    await loadVoices();
-    $('voice').value = name;
-    $('cloneMsg').textContent = 'added';
-  } catch (e) { $('cloneMsg').textContent = e.message; }
-}
-
-$('go').onclick = speak;
-$('fname').value = defaultWavName();
-$('stop').onclick = () => { abort?.abort(); stopPlayback(); busy = false; $('go').disabled = false; $('stop').disabled = true; };
-$('save').onclick = saveWav;
-$('cloneBtn').onclick = clone;
-poll();
 </script>
+<script type="module" src="/static/js/app.js"></script>
 </body>
 </html>
