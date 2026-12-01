@@ -119,6 +119,38 @@ class VoiceReferenceError(VoiceLibraryError):
     pass
 
 
+class VoiceLibraryUnavailable(VoiceLibraryError):
+    pass
+
+
+def _voice_from_data(entry: object) -> dict:
+    if not isinstance(entry, dict) or "speaker_emb" not in entry:
+        raise ValueError("expected a voice object with speaker_emb")
+
+    embedding = entry["speaker_emb"]
+    # Older releases serialized a missing speaker embedding as a scalar NaN.
+    if isinstance(embedding, float) and np.isnan(embedding):
+        embedding = None
+    if embedding is not None:
+        embedding = np.asarray(embedding)
+        if embedding.ndim != 1 or not embedding.size or embedding.dtype.kind not in "iuf":
+            raise ValueError("speaker_emb must be a non-empty numeric vector")
+        with np.errstate(over="ignore"):
+            embedding = embedding.astype(np.float32)
+        if not np.isfinite(embedding).all():
+            raise ValueError("speaker_emb must contain finite values")
+
+    codes = entry.get("codes")
+    if codes is not None:
+        codes = np.asarray(codes)
+        if codes.ndim != 2 or not codes.size or codes.dtype.kind not in "iu":
+            raise ValueError("codes must be a non-empty matrix of integers")
+        codes = codes.astype(np.int64)
+    if embedding is None and codes is None:
+        raise ValueError("a voice must contain speaker_emb or codes")
+    return {"speaker_emb": embedding, "codes": codes}
+
+
 class Runtime:
     """Loads the model once and serialises CPU inference.
 
@@ -132,6 +164,7 @@ class Runtime:
         self.tts = None
         self.load_seconds: float = 0.0
         self.error: Optional[str] = None
+        self.voice_library_error: str | None = None
         self._cpu_lock = threading.Lock()
         self._voice_lock = threading.Lock()
         self._custom_voices: dict[str, dict] = {}
@@ -211,27 +244,36 @@ class Runtime:
     # ── voice library ────────────────────────────────────────────────────────
     def load_voices(self, voices_file: Path) -> None:
         """Restore custom voices from this app's library or a legacy SDK export."""
-        try:
-            with voices_file.open(encoding="utf-8") as file:
-                saved = json.load(file)["presets"]
-        except FileNotFoundError:
-            return
-
-        self._custom_voices = {
-            name: {
-                "speaker_emb": np.asarray(entry["speaker_emb"], dtype=np.float32),
-                "codes": np.asarray(entry["codes"], dtype=np.int64) if entry.get("codes") is not None else None,
-            }
-            for name, entry in saved.items()
-            if self.tts.resolve_voice_name(name) is None
-        }
+        with self._voice_lock:
+            voices = {}
+            error = None
+            try:
+                with voices_file.open(encoding="utf-8") as file:
+                    library = json.load(file)
+                saved = library.get("presets") if isinstance(library, dict) else None
+                if not isinstance(saved, dict):
+                    raise ValueError("expected a presets object")
+                voices = {
+                    name: _voice_from_data(entry)
+                    for name, entry in saved.items()
+                    if self.tts.resolve_voice_name(name) is None
+                }
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+                error = f"could not load {voices_file.name}; restore a valid copy and restart"
+                log.warning("Could not load voice library %s: %s", voices_file, exc)
+            self._custom_voices = voices
+            self.voice_library_error = error
 
     def _save_voices(self, voices_file: Path, voices: dict[str, dict]) -> None:
         # Publish the new library only after the replacement succeeds. Readers on
         # the status and synthesis paths can keep using the previous snapshot.
         saved = {
             name: {
-                "speaker_emb": entry["speaker_emb"].tolist(),
+                "speaker_emb": (
+                    entry["speaker_emb"].tolist() if entry["speaker_emb"] is not None else None
+                ),
                 "codes": entry["codes"].tolist() if entry["codes"] is not None else None,
             }
             for name, entry in voices.items()
@@ -239,7 +281,7 @@ class Runtime:
         with tempfile.TemporaryDirectory(dir=voices_file.parent, prefix="voice-library-") as directory:
             temporary = Path(directory) / voices_file.name
             with temporary.open("w", encoding="utf-8") as file:
-                json.dump({"presets": saved}, file, ensure_ascii=False)
+                json.dump({"presets": saved}, file, ensure_ascii=False, allow_nan=False)
             temporary.replace(voices_file)
             self._custom_voices = voices
 
@@ -253,24 +295,25 @@ class Runtime:
         if voice_id not in self._custom_voices:
             raise VoiceNotFound("voice not found")
 
+    def _require_voice_library(self) -> None:
+        if self.voice_library_error is not None:
+            raise VoiceLibraryUnavailable(self.voice_library_error)
+
     def add_voice(self, name: str, ref_audio: str, voices_file: Path) -> None:
         with self._voice_lock:
+            self._require_voice_library()
             self._check_new_voice_name(name)
             try:
                 with self._guard():
                     embedding, codes = self.tts.encode_reference(ref_audio)
+                reference = _voice_from_data({"speaker_emb": embedding, "codes": codes})
             except Exception as exc:
                 raise VoiceReferenceError(f"could not clone voice: {exc}") from exc
-            self._save_voices(voices_file, {
-                **self._custom_voices,
-                name: {
-                    "speaker_emb": np.asarray(embedding, dtype=np.float32),
-                    "codes": np.asarray(codes, dtype=np.int64) if codes is not None else None,
-                },
-            })
+            self._save_voices(voices_file, {**self._custom_voices, name: reference})
 
     def rename_voice(self, voice_id: str, name: str, voices_file: Path) -> None:
         with self._voice_lock:
+            self._require_voice_library()
             self._check_custom_voice(voice_id)
             if name == voice_id:
                 return
@@ -283,6 +326,7 @@ class Runtime:
 
     def delete_voice(self, voice_id: str, voices_file: Path) -> None:
         with self._voice_lock:
+            self._require_voice_library()
             self._check_custom_voice(voice_id)
             voices = self._custom_voices.copy()
             del voices[voice_id]

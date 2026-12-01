@@ -19,10 +19,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException
 
 from .backend import (
     SAMPLE_RATE,
@@ -31,6 +34,7 @@ from .backend import (
     Runtime,
     Stream,
     VoiceLibraryError,
+    VoiceLibraryUnavailable,
     VoiceNameTaken,
     VoiceNotFound,
     VoiceReferenceError,
@@ -44,6 +48,46 @@ STATIC = Path(__file__).parent / "static"
 # How often the streaming endpoint checks whether the producer has a new chunk.
 # Chunks are ~100 ms of audio, so this only adds a few ms of wake-up latency.
 STREAM_POLL_SECONDS = 0.015
+MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
+VOICE_MULTIPART_OVERHEAD_BYTES = 64 * 1024
+UPLOAD_TOO_LARGE = "audio upload is too large"
+
+
+class VoiceUploadRoute(APIRoute):
+    """Bound the multipart stream before FastAPI parses or spools it."""
+
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def limited_handler(request: Request) -> Response:
+            max_body_bytes = MAX_VOICE_UPLOAD_BYTES + VOICE_MULTIPART_OVERHEAD_BYTES
+            try:
+                content_length = int(request.headers.get("content-length", "0"))
+            except ValueError as exc:
+                raise HTTPException(400, "invalid Content-Length") from exc
+            if content_length > max_body_bytes:
+                raise HTTPException(413, UPLOAD_TOO_LARGE)
+
+            received = 0
+
+            async def receive():
+                nonlocal received
+                message = await request.receive()
+                if message["type"] == "http.request":
+                    received += len(message.get("body", b""))
+                    if received > max_body_bytes:
+                        # Let the multipart parser close any temporary uploads.
+                        raise MultiPartException(UPLOAD_TOO_LARGE)
+                return message
+
+            try:
+                return await handle(Request(request.scope, receive))
+            except StarletteHTTPException as exc:
+                if received > max_body_bytes:
+                    raise HTTPException(413, UPLOAD_TOO_LARGE) from exc
+                raise
+
+        return limited_handler
 
 
 def _user_data_dir() -> Path:
@@ -127,12 +171,14 @@ app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan)
 app.state.prefer = "auto"
 app.state.model_dir = None
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+voice_upload_router = APIRouter(route_class=VoiceUploadRoute)
 
 VOICE_ERROR_STATUS = {
     VoiceReferenceError: 400,
     PresetVoiceProtected: 403,
     VoiceNotFound: 404,
     VoiceNameTaken: 409,
+    VoiceLibraryUnavailable: 503,
 }
 
 
@@ -189,6 +235,7 @@ def status():
         "sample_rate": SAMPLE_RATE,
         "voices": len(rt.voices()) if (rt and STATE.state == "ready") else 0,
         "error": STATE.error,
+        "voice_library_error": rt.voice_library_error if rt else None,
         "download": STATE.download,
     }
 
@@ -249,11 +296,13 @@ def speech(req: SpeechRequest):
     return Response(buf.getvalue(), media_type="audio/wav")
 
 
-@app.post("/api/voices")
+@voice_upload_router.post("/api/voices", responses={413: {"description": "Audio upload is too large"}})
 def clone_voice(name: str = Form(...), audio: UploadFile = File(...)):
     # FastAPI runs sync routes in its threadpool, including the copy and encode.
     rt = _ready()
     name = _voice_name(name)
+    if audio.size is not None and audio.size > MAX_VOICE_UPLOAD_BYTES:
+        raise HTTPException(413, UPLOAD_TOO_LARGE)
     suffix = Path(audio.filename or "ref.wav").suffix or ".wav"
     with tempfile.TemporaryDirectory(dir=DATA, prefix="voice-upload-") as directory:
         ref = Path(directory) / f"reference{suffix}"
@@ -261,6 +310,9 @@ def clone_voice(name: str = Form(...), audio: UploadFile = File(...)):
             shutil.copyfileobj(audio.file, file)
         rt.add_voice(name, str(ref), VOICES_FILE)
     return {"ok": True, "voices": rt.voices()}
+
+
+app.include_router(voice_upload_router)
 
 
 @app.patch("/api/voices/{voice_id:path}")
