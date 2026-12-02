@@ -1,16 +1,20 @@
-
 services:
   vieneu-tts:
-    build: .
-    container_name: vieneu-tts-app
-
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.cpu
+    environment:
+      VIENEU_MODE: server
+      VIENEU_DATA_DIR: /app/data
+      # Bật các biến dưới đây nếu cần cấu hình qua Compose:
+      # VIENEU_API_KEY: ${VIENEU_API_KEY:-}
+      # VIENEU_CORS_ORIGINS: ${VIENEU_CORS_ORIGINS:-}
+      # VIENEU_CPU_QUEUE_SIZE: ${VIENEU_CPU_QUEUE_SIZE:-4}
     ports:
-      - "8765:8765"
-
+      - "${PORT:-8765}:8765"
     volumes:
       - ./data:/app/data
       - vieneu-models:/models/huggingface
-
     restart: unless-stopped
 
 volumes:
