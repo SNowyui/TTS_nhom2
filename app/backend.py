@@ -145,6 +145,8 @@ def _voice_from_data(entry: object) -> dict:
         codes = np.asarray(codes)
         if codes.ndim != 2 or not codes.size or codes.dtype.kind not in "iu":
             raise ValueError("codes must be a non-empty matrix of integers")
+        if codes.dtype.kind == "u" and int(codes.max()) > np.iinfo(np.int64).max:
+            raise ValueError("codes must be within the int64 range")
         codes = codes.astype(np.int64)
     if embedding is None and codes is None:
         raise ValueError("a voice must contain speaker_emb or codes")

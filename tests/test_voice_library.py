@@ -164,6 +164,37 @@ class VoiceAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["voices"], [{"id": PRESET, "label": PRESET, "is_custom": False}])
         self.assertEqual(json.loads(self.voices_file.read_bytes()), {"presets": {}})
 
+    async def test_rename_to_current_name_keeps_file_unchanged(self):
+        voice = {"speaker_emb": EMBEDDING.tolist(), "codes": [[(1 << 63) - 1]]}
+        original = json.dumps({"presets": {"Custom": voice}}, indent=2).encode("utf-8")
+        self.voices_file.write_bytes(original)
+        self.runtime.load_voices(self.voices_file)
+
+        with patch.object(self.runtime, "_save_voices", wraps=self.runtime._save_voices) as save:
+            code, body = await request("PATCH", "/api/voices/Custom", payload={"name": "Custom"})
+            save.assert_not_called()
+
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["voices"][-1]["id"], "Custom")
+        self.assertEqual(self.voices_file.read_bytes(), original)
+
+    async def test_out_of_range_codes_block_mutations_without_rewriting_file(self):
+        voice = {"speaker_emb": EMBEDDING.tolist(), "codes": [[1 << 63]]}
+        original = json.dumps({"presets": {"Custom": voice}}, indent=2).encode("utf-8")
+
+        for method, payload in (("PATCH", {"name": "Renamed"}), ("DELETE", None)):
+            with self.subTest(method=method):
+                self.voices_file.write_bytes(original)
+                with self.assertLogs("vieneu.app", level="WARNING"):
+                    self.runtime.load_voices(self.voices_file)
+
+                code, body = await request(method, "/api/voices/Custom", payload=payload)
+
+                self.assertEqual(code, 503)
+                self.assertIn("user_voices.json", body["detail"])
+                self.assertEqual(self.voices_file.read_bytes(), original)
+
     async def test_mutation_errors_leave_the_library_intact(self):
         self.runtime.add_voice("Custom", "unused.wav", self.voices_file)
         self.runtime.add_voice("Taken", "unused.wav", self.voices_file)
@@ -228,3 +259,12 @@ class VoiceAPITests(unittest.IsolatedAsyncioTestCase):
             code, body = await request("POST", "/api/voices", headers=headers, chunks=chunks)
             self.assertEqual(code, 200)
             self.assertEqual(body["voices"][-1]["id"], "Custom")
+
+    async def test_audio_upload_at_real_10_mib_boundary(self):
+        limit = 10 * 1024 * 1024
+        for size, expected in ((limit + 1, 413), (limit, 200)):
+            with self.subTest(size=size):
+                headers, chunks = voice_upload(b"x" * size)
+                code, _ = await request("POST", "/api/voices", headers=headers, chunks=chunks)
+                self.assertEqual(code, expected)
+        self.runtime.tts.encode_reference.assert_called_once()
