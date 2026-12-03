@@ -7,6 +7,7 @@ shell (Tauri, Electron, pywebview) can host this process and point at it.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import io
 import logging
 import os
@@ -26,6 +27,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
+from starlette.middleware.cors import CORSMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .backend import (
     SAMPLE_RATE,
@@ -104,6 +107,25 @@ MODE = os.environ.get("VIENEU_MODE", "desktop").strip().lower()
 if MODE not in {"desktop", "server"}:
     raise ValueError("VIENEU_MODE must be 'desktop' or 'server'")
 
+API_KEY = os.environ.get("VIENEU_API_KEY", "")
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("VIENEU_CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+
+
+def _cpu_queue_size() -> int:
+    value = os.environ.get("VIENEU_CPU_QUEUE_SIZE", "4")
+    try:
+        size = int(value)
+    except ValueError as exc:
+        raise ValueError("VIENEU_CPU_QUEUE_SIZE must be a non-negative integer") from exc
+    if size < 0:
+        raise ValueError("VIENEU_CPU_QUEUE_SIZE must be a non-negative integer")
+    return size
+
+
 DATA = _user_data_dir()
 VOICES_FILE = DATA / "user_voices.json"
 
@@ -120,6 +142,112 @@ class State:
 
 
 STATE = State()
+
+
+class _QueueLease:
+    def __init__(self, limiter: "CpuQueueLimiter") -> None:
+        self._limiter = limiter
+        self._released = False
+        self._lock = threading.Lock()
+
+    def release(self) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+        self._limiter._release()
+
+
+class CpuQueueLimiter:
+    """Bound CPU inference to one active request plus a finite waiting queue."""
+
+    def __init__(self, queue_size: int) -> None:
+        if queue_size < 0:
+            raise ValueError("queue_size must be non-negative")
+        self.capacity = queue_size + 1
+        self._admitted = 0
+        self._lock = threading.Lock()
+
+    def try_acquire(self) -> _QueueLease | None:
+        with self._lock:
+            if self._admitted >= self.capacity:
+                return None
+            self._admitted += 1
+        return _QueueLease(self)
+
+    def _release(self) -> None:
+        with self._lock:
+            self._admitted -= 1
+
+
+class ServerMiddleware:
+    """Apply optional API-key auth and bound expensive CPU requests."""
+
+    _CPU_REQUESTS = {("/api/speech", "POST"), ("/api/voices", "POST")}
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        api_key: str,
+        server_mode: bool,
+        queue_limiter: CpuQueueLimiter,
+        state: State,
+    ) -> None:
+        self.app = app
+        self.api_key = api_key.encode("utf-8")
+        self.server_mode = server_mode
+        self.queue_limiter = queue_limiter
+        self.state = state
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not self.server_mode:
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        method = scope.get("method", "")
+        if (
+            self.api_key
+            and path.startswith("/api/")
+            and path != "/api/health"
+            and method != "OPTIONS"
+        ):
+            supplied = dict(scope.get("headers", [])).get(b"x-api-key", b"")
+            if not hmac.compare_digest(supplied, self.api_key):
+                response = JSONResponse(
+                    {"detail": "Missing or invalid X-API-Key"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "ApiKey"},
+                )
+                await response(scope, receive, send)
+                return
+
+        backend = self.state.backend
+        if (
+            (path, method) in self._CPU_REQUESTS
+            and backend is not None
+            and backend.device == "cpu"
+        ):
+            lease = self.queue_limiter.try_acquire()
+            if lease is None:
+                response = JSONResponse(
+                    {"detail": "CPU request queue is full"},
+                    status_code=429,
+                    headers={"Retry-After": "1"},
+                )
+                await response(scope, receive, send)
+                return
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                lease.release()
+            return
+
+        await self.app(scope, receive, send)
+
+
+CPU_QUEUE = CpuQueueLimiter(_cpu_queue_size())
 
 
 def _set_download(info: dict) -> None:
@@ -172,6 +300,20 @@ app.state.prefer = "auto"
 app.state.model_dir = None
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 voice_upload_router = APIRouter(route_class=VoiceUploadRoute)
+app.add_middleware(
+    ServerMiddleware,
+    api_key=API_KEY,
+    server_mode=MODE == "server",
+    queue_limiter=CPU_QUEUE,
+    state=STATE,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key"],
+    expose_headers=["X-Sample-Rate", "X-Channels", "X-Sample-Format"],
+)
 
 VOICE_ERROR_STATUS = {
     VoiceReferenceError: 400,

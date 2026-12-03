@@ -22,6 +22,7 @@ For the 4-week roadmap and 5-intern task split, see `docs/ke-hoach-4-tuan.md` an
 - `app/download.py` — Resumable ONNX model downloader and `model-manifest.json` integrity checker (`bundle_ready`, `write_manifest`, `ensure_models`).
 - `app/static/index.html` — Web UI (being split into `app/static/css/` and `app/static/js/` without a bundler).
 - `packaging/` — Windows build pipeline: `build.ps1`, `vieneu.spec`, `installer.iss`, `runtime_hook.py`.
+- `docker/` — CPU server image and Compose deployment; `.dockerignore` keeps local data and weights out of the build context.
 - `tests/` — Existing automated tests (`test_backend.py`, `test_streaming.py`, `test_download.py`, `test_wav_name.mjs`).
 - `requirements.txt` — Core runtime dependencies (CPU-safe, **no** `torch`, **no** desktop-only packages).
 
@@ -43,6 +44,9 @@ node tests\test_wav_name.mjs
 
 # Run app locally (CPU or auto GPU)
 .venv\Scripts\python.exe run.py --backend cpu --port 8765
+
+# Run the CPU server container (VIENEU_API_KEY is optional on trusted networks)
+docker compose -f docker\docker-compose.yml up --build
 
 # Build Windows installer (thin / full)
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
@@ -72,6 +76,8 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -Full
 
 6. **Keep heavy work off the FastAPI event loop.**
    - Voice cloning (`rt.add_voice`) and batch synthesis take seconds; run them via `run_in_threadpool` or background worker threads so `/api/status` and `/api/health` never stall.
+7. **Keep server middleware bounded and cancellation-safe.**
+   - In server mode, protect API routes with `X-API-Key` when configured; exempt only `/api/health` and CORS preflight. CPU admission covers synthesis and voice cloning and is released only after the full response, including a stream, completes.
 
 ---
 
@@ -86,7 +92,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -Full
 | `POST /api/voices` | Multipart form (`name`, `audio`) to clone a voice and persist to `VOICES_FILE`. |
 | `POST /api/speech` | JSON `{text, voice, stream}`. Returns `audio/pcm` (`s16le`, 48kHz, mono) when `stream=true`, or `audio/wav` when `stream=false`. |
 
-Planned additions (check `docs/API_CONTRACT.md` once created): `DELETE/PATCH /api/voices/{id}`, `POST/GET/DELETE /api/batch`, settings endpoints, and server-mode `X-API-Key` auth + `429` queue limiting.
+Implemented server-mode options: optional `X-API-Key` auth, origin allowlisting via `VIENEU_CORS_ORIGINS`, and bounded CPU inference admission via `VIENEU_CPU_QUEUE_SIZE`. Planned additions: `POST/GET/DELETE /api/batch` and settings endpoints.
 
 ---
 

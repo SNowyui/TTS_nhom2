@@ -107,6 +107,34 @@ reloaded tab or a dropped connection behaves the same way.
 timestamp. Chromium browsers open a native Save-As dialog so the folder is
 selectable; others fall back to a download with that name.
 
+## Server mode with Docker
+
+The CPU image runs the same API in server mode, downloads model files into a
+persistent Hugging Face cache on first start, and stores cloned voices in a
+separate persistent data volume.
+
+```powershell
+$env:VIENEU_API_KEY = "replace-with-a-long-random-key"
+$env:VIENEU_CORS_ORIGINS = "https://your-frontend.example"
+$env:VIENEU_CPU_QUEUE_SIZE = "4"
+docker compose -f docker/docker-compose.yml up --build -d
+```
+
+Setting `VIENEU_API_KEY` enables request authentication; omit it for a trusted
+local network. Without a key, anyone who can reach the published port can use
+the API, so do not expose it to the public internet. Use a TLS reverse proxy
+and a key for public deployments. The container listens on port `8765` and
+maps it to the same host port by default. Set `PORT` to change the host port.
+
+In source deployments, set `VIENEU_MODE=server` to enable server behavior.
+When `VIENEU_API_KEY` is non-empty, every `/api/*` route except `/api/health`
+requires an `X-API-Key` header. An empty key disables authentication. Set
+`VIENEU_CORS_ORIGINS` to a comma-separated allowlist of browser origins; it is
+empty by default. `VIENEU_CPU_QUEUE_SIZE` defaults to `4` waiting CPU requests,
+in addition to one request being processed. When full, synthesis and voice
+cloning requests receive `429 Too Many Requests` with `Retry-After: 1`.
+Desktop mode is unchanged, and the CPU queue limit does not apply to CUDA.
+
 ## Wrapping it in a desktop shell
 
 The sidecar is shell-agnostic — point any of these at `http://127.0.0.1:8765`:
