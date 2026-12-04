@@ -10,6 +10,7 @@ what it actually got (and why) so the UI can show it honestly.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
@@ -70,23 +71,45 @@ def probe_gpu() -> tuple[bool, bool, str]:
     return True, False, ""
 
 
+def _has_transformers() -> bool:
+    return importlib.util.find_spec("transformers") is not None
+
+
 def detect_backend(prefer: str = "auto", probe=probe_gpu) -> Backend:
     """Pick an engine. `prefer` is "auto" | "cpu" | "gpu"."""
     prefer = (prefer or "auto").lower()
     has_torch, has_cuda, gpu_name = probe()
+    has_transformers = _has_transformers()
 
     if prefer == "cpu":
         return Backend("onnx", "cpu", _onnx_precision(), "CPU requested")
 
-    if has_cuda:
+    if has_cuda and has_transformers:
         return Backend("pytorch", "cuda", "bf16/fp16", f"CUDA detected: {gpu_name}")
 
     if prefer == "gpu":
+        if has_cuda and not has_transformers:
+            return Backend(
+                "onnx",
+                "cpu",
+                _onnx_precision(),
+                "CUDA detected, but 'transformers' is not installed; install transformers==4.57.6 or use --backend cpu",
+            )
         # Never silently pretend: run on CPU, but say exactly why.
         return Backend(
-            "onnx", "cpu", _onnx_precision(),
+            "onnx",
+            "cpu",
+            _onnx_precision(),
             "GPU requested but no CUDA device is visible"
             + ("" if has_torch else " (torch is not installed)"),
+        )
+
+    if has_cuda and not has_transformers:
+        return Backend(
+            "onnx",
+            "cpu",
+            _onnx_precision(),
+            "CUDA detected, but 'transformers' is not installed; install transformers==4.57.6 or use --backend cpu",
         )
 
     if not has_torch:
