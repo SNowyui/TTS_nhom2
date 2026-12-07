@@ -65,17 +65,6 @@ Giọng tùy chỉnh được nạp lại từ `user_voices.json` khi khởi đ�
 
 Nếu `user_voices.json` bị hỏng, sai cấu trúc hoặc không đọc được, ứng dụng giữ nguyên tệp, tiếp tục cung cấp giọng hệ thống và trả `503` cho các thao tác tạo, sửa hoặc xóa giọng. Để khôi phục, sửa tệp hoặc thay bằng bản sao hợp lệ rồi khởi động lại. Khi cần tạo thư viện mới, có thể chuyển bản hỏng sang một vị trí lưu riêng trước khi khởi động lại.
 
-## Dịch tiếng Việt sang tiếng Nhật
-
-`POST /api/translate` nhận JSON `{"text":"Tôi sống ở Việt Nam.","source":"auto"}`.
-`source` nhận `auto` (mặc định), `vi` hoặc `ja`. Kết quả có dạng
-`{"text":"私はベトナムに住んでいます。","translated":true}`. Văn bản tiếng Nhật
-trong chế độ tự nhận diện được trả lại với `translated:false`. Sau đó có thể gửi
-`text` trong kết quả đến `POST /api/speech` với giọng Nhật.
-
-Giới hạn đầu vào là 3000 ký tự. Model dịch chạy cục bộ trên CPU và tải ở lần dịch
-đầu tiên. Nội dung không thể dịch trả `400`; lỗi tải hoặc chạy model trả `503`.
-
 ## Tổng hợp giọng nói
 
 `POST /api/speech` nhận JSON. Chọn giọng Nhật bằng ID `ja:jf_alpha` hoặc
