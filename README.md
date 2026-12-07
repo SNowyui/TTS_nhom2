@@ -92,9 +92,14 @@ into `DATA/models/ja` (about 354 MB total). The downloads are SHA-256 checked,
 and later launches reuse the local model files.
 
 In the **TTS** tab, set **Ngôn ngữ** to **Tiếng Nhật (日本語)**, choose
-**Alpha** or **Kumo** under **Giọng đọc**, and press **Nghe thử** to hear a
-sample. To read your own Japanese text, enter it and press **Generate**.
-The endpoint also accepts
+**Alpha** or **Kumo** under **Giọng đọc**. Enter Vietnamese text and press
+**Dịch và đọc** to see and hear the Japanese translation. **Nghe giọng mẫu**
+plays a fixed voice sample. **Save WAV** reads the same translated content. If the input is
+already Japanese, the app reads it directly. The first translation downloads
+about 496 MB of [M2M-100 418M int8 weights](https://huggingface.co/mydubber-org/m2m100-418M-ct2-int8)
+(MIT), cached in `DATA/models/translate-vi-ja`. Translation runs locally on CPU.
+
+The speech endpoint also accepts
 `{"text":"こんにちは。","lang":"ja","stream":true}`; callers may pass
 `voice:"ja:jf_alpha"` or `voice:"ja:jm_kumo"`. Output keeps the app's existing
 48 kHz, mono, signed 16-bit PCM contract. Kokoro currently synthesizes a full
