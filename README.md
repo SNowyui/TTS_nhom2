@@ -74,12 +74,24 @@ Opens `http://127.0.0.1:8765` (`--port`, `--host`, `--no-browser` available).
 
 ## Japanese TTS (Kokoro ONNX)
 
-Japanese speech uses Kokoro ONNX on CPU and Misaki's Japanese G2P. Install the
-current dependencies with `python -m pip install -r requirements.txt`. The first
-Japanese request downloads the versioned ONNX model and voice pack into
-`DATA/models/ja` (about 340 MB total); later launches use those local files.
-The downloads are SHA-256 checked. Model files stay in the data directory and
-must not be committed to Git.
+Japanese speech uses Kokoro ONNX on CPU and Misaki's Japanese G2P. Run these
+commands with the same Python environment you use to start the app:
+
+```sh
+python -m pip install -r requirements.txt
+python -m unidic download
+python run.py --backend cpu
+```
+
+`pip install` installs the UniDic package. The second command downloads the
+dictionary data (about 526 MB on the tested setup). If pip builds
+`pyopenjtalk` from source and reports a missing compiler, install a C/C++
+toolchain. On Linux with GCC already available, retry with
+`CC=gcc CXX=g++ python -m pip install -r requirements.txt`.
+
+The first Japanese request downloads the versioned ONNX model and voice pack
+into `DATA/models/ja` (about 354 MB total). The downloads are SHA-256 checked,
+and later launches reuse the local model files.
 
 Choose one of the `日本語 · …` entries in the Voice list, enter Japanese text,
 and press **Generate**. The endpoint also accepts
