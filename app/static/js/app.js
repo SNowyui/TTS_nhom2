@@ -20,21 +20,11 @@ function setPill(state, text) {
 
 async function loadVoices() {
   const { voices } = await fetchVoices();
-  $('voice').innerHTML = voices.map((v) => `<option value="${v.id}">${v.label}</option>`).join('');
-  refreshCloneAvailability();
+  const select = $('voice');
+  const selected = select.value;
+  select.replaceChildren(...voices.map(({ id, label }) => new Option(label, id)));
+  if (voices.some(({ id }) => id === selected)) select.value = selected;
   return voices;
-}
-
-function refreshCloneAvailability() {
-  const japanese = $('voice').value.startsWith('ja:');
-  for (const id of ['cloneBtn', 'libCloneBtn']) {
-    const button = $(id);
-    if (button) button.disabled = japanese;
-  }
-  if (japanese) {
-    $('cloneMsg').textContent = 'Voice cloning hiện chỉ hỗ trợ engine tiếng Việt.';
-    $('libCloneMsg').textContent = 'Voice cloning hiện chỉ hỗ trợ engine tiếng Việt.';
-  }
 }
 
 async function poll() {
@@ -91,8 +81,8 @@ async function poll() {
   }
 }
 
-async function speak() {
-  const text = $('text').value.trim();
+async function speak(text = $('text').value, voice = $('voice').value) {
+  text = text.trim();
   if (!text || busy) return;
   const cfg = settingsCtrl?.getSettings();
   if (!cfg || cfg.autoClearError) $('err').textContent = '';
@@ -105,7 +95,7 @@ async function speak() {
   try {
     await streamSpeech({
       text,
-      voice: $('voice').value,
+      voice,
       signal: abort.signal,
       onFirstAudio: (ms) => { $('hint').textContent = `first audio in ${ms} ms`; },
       onProgress: (samples) => {
@@ -202,9 +192,9 @@ voiceLibCtrl = initVoiceLibrary({
   },
   onPreviewVoice: (voiceId, sampleText) => {
     $('voice').value = voiceId;
-    if (!$('text').value.trim()) $('text').value = sampleText;
     switchTab('tts');
-    speak();
+    const previewText = voiceId.startsWith('ja:') ? 'こんにちは。音声の試聴です。' : sampleText;
+    speak(previewText, voiceId);
   },
 });
 
@@ -235,8 +225,7 @@ initTabs({
   },
 });
 
-$('go').onclick = speak;
-$('voice').addEventListener('change', refreshCloneAvailability);
+$('go').onclick = () => speak();
 $('fname').value = defaultWavName();
 $('stop').onclick = () => {
   abort?.abort();
