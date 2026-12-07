@@ -95,8 +95,10 @@ The first Japanese request downloads the versioned ONNX model and voice pack
 into `DATA/models/ja` (about 354 MB total). The downloads are SHA-256 checked,
 and later launches reuse the local model files.
 
-Choose one of the `日本語 · …` entries in the Voice list, enter Japanese text,
-and press **Generate**. The endpoint also accepts
+In the **TTS** tab, set **Ngôn ngữ** to **Tiếng Nhật (日本語)**, choose
+**Alpha** or **Kumo** under **Giọng đọc**, and press **Nghe thử** to hear a
+sample. To read your own Japanese text, enter it and press **Generate**.
+The endpoint also accepts
 `{"text":"こんにちは。","lang":"ja","stream":true}`; callers may pass
 `voice:"ja:jf_alpha"` or `voice:"ja:jm_kumo"`. Output keeps the app's existing
 48 kHz, mono, signed 16-bit PCM contract. Kokoro currently synthesizes a full
