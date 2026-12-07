@@ -24,6 +24,8 @@ COPY . .
 ENV PYTHONUNBUFFERED=1
 ENV HF_HOME=/models/huggingface
 ENV HF_HUB_DISABLE_SYMLINKS=1
+ENV VIENEU_MODE=server
+ENV VIENEU_DATA_DIR=/app/data
 ENV VIENEU_BACKEND_MODE=cpu
 
 # Tạo thư mục lưu dữ liệu

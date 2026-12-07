@@ -1,0 +1,29 @@
+FROM pytorch/pytorch:2.8.0-cuda12.8-cudnn9-runtime
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 \
+    libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu128 \
+    'torch==2.8.0' 'torchaudio==2.8.0' \
+    && python -m pip install --no-cache-dir -r requirements.txt \
+        'torch==2.8.0' 'torchaudio==2.8.0' 'transformers==4.57.6' \
+    && python -c "import torch; assert torch.version.cuda == '12.8', torch.__version__"
+
+COPY . .
+
+ENV PYTHONUNBUFFERED=1 \
+    HF_HOME=/models/huggingface \
+    HF_HUB_DISABLE_SYMLINKS=1 \
+    VIENEU_MODE=server \
+    VIENEU_DATA_DIR=/app/data \
+    VIENEU_BACKEND_MODE=gpu
+
+RUN mkdir -p /app/data /models/huggingface
+
+EXPOSE 8765
+CMD ["python", "run.py", "--host", "0.0.0.0", "--port", "8765", "--no-browser", "--backend", "gpu"]
