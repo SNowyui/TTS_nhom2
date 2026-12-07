@@ -4,6 +4,7 @@
 """
 import os
 import unittest
+from unittest.mock import patch
 
 from app.backend import detect_backend
 
@@ -14,9 +15,16 @@ def probe(cuda=False, torch=True, name="Fake GPU"):
 
 class DetectBackendTests(unittest.TestCase):
     def test_auto_prefers_cuda(self):
-        b = detect_backend("auto", probe(cuda=True))
+        with patch("app.backend._has_transformers", return_value=True):
+            b = detect_backend("auto", probe(cuda=True))
         self.assertEqual((b.engine, b.device), ("pytorch", "cuda"))
         self.assertIn("Fake GPU", b.reason)
+
+    def test_auto_with_cuda_but_no_transformers_is_cpu(self):
+        with patch("app.backend._has_transformers", return_value=False):
+            b = detect_backend("auto", probe(cuda=True))
+        self.assertEqual((b.engine, b.device), ("onnx", "cpu"))
+        self.assertIn("'transformers' is not installed", b.reason)
 
     def test_auto_without_torch_is_cpu(self):
         b = detect_backend("auto", probe(torch=False))
