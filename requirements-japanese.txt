@@ -1,4 +1,2 @@
-# Source setup for Japanese speech. Run python -m unidic download after install.
+# Compatibility with earlier setup instructions. Japanese is now included by default.
 -r requirements.txt
-kokoro-onnx>=0.6.1,<0.7
-misaki-fork[ja]>=0.9.6,<0.10

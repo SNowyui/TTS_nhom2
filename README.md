@@ -78,18 +78,14 @@ Japanese speech uses Kokoro ONNX on CPU and Misaki's Japanese G2P. Run these
 commands with the same Python environment you use to start the app:
 
 ```sh
-python -m pip install -r requirements-japanese.txt
-python -m unidic download
+python -m pip install -r requirements.txt
 python run.py --backend cpu
 ```
 
-`pip install` installs the UniDic package. The second command downloads the
-dictionary data (about 526 MB on the tested setup). If pip builds
-`pyopenjtalk` from source and reports a missing compiler, install a C/C++
-toolchain. On Linux with GCC already available, retry with
-`CC=gcc CXX=g++ python -m pip install -r requirements-japanese.txt`.
-The default Docker image and Windows installer use the core requirements.
-Run from source with the commands above to enable Japanese speech.
+The standard requirements install UniDic Lite with its dictionary included.
+Use the commands above when updating an existing source installation.
+On Windows, run from source to use this setup. Close any running copy of the
+earlier Windows app before starting the source app on the same port.
 
 The first Japanese request downloads the versioned ONNX model and voice pack
 into `DATA/models/ja` (about 354 MB total). The downloads are SHA-256 checked,
