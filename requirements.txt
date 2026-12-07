@@ -5,10 +5,6 @@ uvicorn>=0.30
 python-multipart>=0.0.9
 requests>=2.31
 
-# Optional Japanese TTS (Kokoro ONNX CPU + Japanese G2P).
-kokoro-onnx>=0.6.1,<0.7
-misaki-fork[ja]
-
 # GPU (CUDA >= 12.8) is a separate step, in this order:
 #   pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
 #   pip install "transformers==4.57.6"

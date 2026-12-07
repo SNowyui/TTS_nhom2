@@ -78,7 +78,7 @@ Japanese speech uses Kokoro ONNX on CPU and Misaki's Japanese G2P. Run these
 commands with the same Python environment you use to start the app:
 
 ```sh
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-japanese.txt
 python -m unidic download
 python run.py --backend cpu
 ```
@@ -87,7 +87,9 @@ python run.py --backend cpu
 dictionary data (about 526 MB on the tested setup). If pip builds
 `pyopenjtalk` from source and reports a missing compiler, install a C/C++
 toolchain. On Linux with GCC already available, retry with
-`CC=gcc CXX=g++ python -m pip install -r requirements.txt`.
+`CC=gcc CXX=g++ python -m pip install -r requirements-japanese.txt`.
+The default Docker image and Windows installer use the core requirements.
+Run from source with the commands above to enable Japanese speech.
 
 The first Japanese request downloads the versioned ONNX model and voice pack
 into `DATA/models/ja` (about 354 MB total). The downloads are SHA-256 checked,
