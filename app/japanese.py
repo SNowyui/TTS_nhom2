@@ -39,13 +39,15 @@ JAPANESE_VOICES = (
 )
 VOICE_IDS = {voice["id"].split(":", 1)[1] for voice in JAPANESE_VOICES}
 SETUP_HINT = (
-    "Japanese TTS needs a source install. Install requirements-japanese.txt "
-    "and run python -m unidic download."
+    "Japanese voices are unavailable in this installation. Update the source "
+    "installation with python -m pip install -r requirements.txt and restart the app."
 )
 
 
 def japanese_installed() -> bool:
-    return find_spec("kokoro_onnx") is not None and find_spec("misaki") is not None
+    return all(find_spec(package) is not None for package in (
+        "kokoro_onnx", "misaki", "fugashi", "jaconv", "mojimoji", "unidic_lite",
+    ))
 
 
 def resolve_japanese_voice(voice: str) -> str | None:
@@ -55,6 +57,25 @@ def resolve_japanese_voice(voice: str) -> str | None:
 
 class JapaneseTextError(ValueError):
     pass
+
+
+def _japanese_g2p():
+    from fugashi import Tagger
+    from misaki.cutlet import Cutlet, HEPBURN
+    from unidic_lite import DICDIR
+
+    dictionary = Path(DICDIR)
+    config = (dictionary / "mecabrc").as_posix()
+
+    class BundledCutlet(Cutlet):
+        def __init__(self):
+            # Select the installed dictionary explicitly. Fugashi otherwise
+            # prefers UniDic, even if its separate download was never completed.
+            self.tagger = Tagger(f'-r "{config}" -d "{dictionary.as_posix()}"')
+            self.table = dict(HEPBURN)
+            self.exceptions = {}
+
+    return BundledCutlet()
 
 
 def _download_verified(url: str, path: Path, expected_sha256: str | None, progress: Callable | None = None) -> None:
@@ -108,18 +129,10 @@ class JapaneseRuntime:
         started = time.monotonic()
         try:
             from kokoro_onnx import Kokoro
-            from misaki import ja
+
+            g2p = _japanese_g2p()
         except ImportError as exc:
             raise RuntimeError(SETUP_HINT) from exc
-
-        try:
-            g2p = ja.JAG2P()
-        except RuntimeError as exc:
-            if "Failed initializing MeCab" in str(exc):
-                raise RuntimeError(
-                    "Japanese dictionary is unavailable. Run python -m unidic download."
-                ) from exc
-            raise
 
         for filename, (url, sha256) in FILES.items():
             path = self.directory / filename
