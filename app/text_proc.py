@@ -1,7 +1,6 @@
 import re
 import unicodedata
-from pathlib import Path
-from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
 
 # Danh sách từ viết tắt
@@ -170,6 +169,19 @@ def timestamp_to_ms(timestamp: str) -> int:
         + int(seconds) * 1000
         + int(milliseconds)
     )
+class _SubtitleText(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag == "br":
+            self.parts.append(" ")
+
+
 def parse_srt(file_path: str | Path) -> list[dict]:
     """Đọc và xử lý nội dung file phụ đề SRT."""
 
@@ -185,8 +197,11 @@ def parse_srt(file_path: str | Path) -> list[dict]:
             f"Không tìm thấy file: {path}"
         )
 
-    # Đọc nội dung file
-    content = path.read_text(encoding="utf-8-sig")
+    return parse_srt_text(path.read_text(encoding="utf-8-sig"))
+
+
+def parse_srt_text(content: str) -> list[dict]:
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
 
     # Xử lý file rỗng
     if not content.strip():
@@ -238,16 +253,10 @@ def parse_srt(file_path: str | Path) -> list[dict]:
         # Ghép các dòng nội dung
         text = " ".join(lines[2:])
 
-        # Loại bỏ thẻ định dạng HTML
-        text = re.sub(
-            r"</?(?:b|i|u|font)\b[^>]*>",
-            "",
-            text,
-            flags=re.IGNORECASE,
-        )
-
-        # Chuẩn hóa văn bản tiếng Việt
-        text = normalize_text(unescape(text))
+        parser = _SubtitleText()
+        parser.feed(text)
+        parser.close()
+        text = normalize_text("".join(parser.parts))
 
         # Lưu kết quả
         if text:

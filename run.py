@@ -23,6 +23,7 @@ from urllib.request import urlopen
 import uvicorn
 
 from app.download import bundle_ready
+from app.settings import read_settings
 
 FROZEN = getattr(sys, "frozen", False)
 
@@ -78,6 +79,7 @@ def main() -> None:
             webbrowser.open(url)
         return
 
+    os.environ.setdefault("VIENEU_PRECISION", read_settings(DATA).precision)
     model_dir = Path(args.model_dir) if args.model_dir else bundled_model_dir()
 
     if model_dir is None and FROZEN:
@@ -103,7 +105,9 @@ def main() -> None:
     if open_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
 
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="info"))
+    app.state.shutdown = lambda: setattr(server, "should_exit", True)
+    server.run()
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ import shutil
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -118,8 +118,12 @@ def detect_backend(prefer: str = "auto", probe=probe_gpu) -> Backend:
 
 
 def _onnx_precision() -> str:
-    p = os.environ.get("VIENEU_PRECISION", "fp32").lower()
+    p = os.environ.get("VIENEU_PRECISION", "fp32").strip().lower()
     return p if p in ("fp32", "int8") else "fp32"
+
+
+def pcm16(audio) -> bytes:
+    return (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
 
 
 class VoiceLibraryError(Exception):
@@ -260,6 +264,39 @@ class Runtime:
     def open_stream(self, text: str, voice: str, **kwargs) -> "Stream":
         """Start synthesis on its own thread; read chunks with `Stream.take`."""
         return Stream(self, text, self._custom_voices.get(voice, voice), **kwargs)
+
+    def resolve_voice(self, voice: str) -> str | dict | None:
+        reference = self._custom_voices.get(voice)
+        if reference is not None:
+            return reference
+        return self.tts.resolve_voice_name(voice)
+
+    def iter_audio(self, text: str, voice: str | dict, cancel: threading.Event):
+        """Iterate in a worker. The iterator must be closed in that same worker."""
+        guard = self._guard()
+        with ExitStack() as stack:
+            if guard is self._cpu_lock:
+                while not cancel.is_set():
+                    if guard.acquire(timeout=0.05):
+                        stack.callback(guard.release)
+                        break
+                else:
+                    return
+            else:
+                stack.enter_context(guard)
+
+            if cancel.is_set():
+                return
+            chunks = iter(self.tts.infer_stream(text, voice=voice))
+            if close := getattr(chunks, "close", None):
+                stack.callback(close)
+            while not cancel.is_set():
+                try:
+                    chunk = next(chunks)
+                except StopIteration:
+                    return
+                if not cancel.is_set():
+                    yield chunk
 
     def synth(self, text: str, voice: str):
         reference = self._custom_voices.get(voice, voice)
@@ -416,16 +453,11 @@ class Stream:
     # ── producer side (worker thread) ────────────────────────────────────────
     def _produce(self) -> None:
         try:
-            with self._runtime._guard():
-                for chunk in self._runtime.tts.infer_stream(self._text, voice=self._voice):
-                    if self._cancel.is_set():
-                        log.info("stream cancelled by client, lock released")
-                        return
+            with closing(self._runtime.iter_audio(self._text, self._voice, self._cancel)) as chunks:
+                for chunk in chunks:
                     if not self._enqueue(chunk):
-                        log.info(
-                            "stream abandoned by consumer after %.0fs, lock released",
-                            self._stall_seconds,
-                        )
+                        if not self._cancel.is_set():
+                            log.info("stream abandoned by consumer after %.0fs", self._stall_seconds)
                         return
         except Exception as exc:
             self.error = exc
