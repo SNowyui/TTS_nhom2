@@ -44,7 +44,7 @@ function renderVoices() {
   const note = $('languageNote');
   note.hidden = language !== 'ja' || !modelReady || Boolean(options.length);
   note.textContent = note.hidden ? '' :
-    'Chưa cài giọng Nhật. Hãy cài requirements-japanese.txt, chạy python -m unidic download rồi khởi động lại ứng dụng.';
+    'Bản đang chạy chưa có giọng Nhật. Hãy cập nhật và chạy bản mới từ GitHub.';
   updateSpeechControls();
 }
 
