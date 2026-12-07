@@ -14,7 +14,10 @@ def probe(cuda=False, torch=True, name="Fake GPU"):
 
 class DetectBackendTests(unittest.TestCase):
     def test_auto_prefers_cuda(self):
-        b = detect_backend("auto", probe(cuda=True))
+        from unittest.mock import patch
+
+        with patch("app.backend._has_transformers", return_value=True):
+            b = detect_backend("auto", probe(cuda=True))
         self.assertEqual((b.engine, b.device), ("pytorch", "cuda"))
         self.assertIn("Fake GPU", b.reason)
 
