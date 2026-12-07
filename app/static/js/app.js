@@ -21,7 +21,20 @@ function setPill(state, text) {
 async function loadVoices() {
   const { voices } = await fetchVoices();
   $('voice').innerHTML = voices.map((v) => `<option value="${v.id}">${v.label}</option>`).join('');
+  refreshCloneAvailability();
   return voices;
+}
+
+function refreshCloneAvailability() {
+  const japanese = $('voice').value.startsWith('ja:');
+  for (const id of ['cloneBtn', 'libCloneBtn']) {
+    const button = $(id);
+    if (button) button.disabled = japanese;
+  }
+  if (japanese) {
+    $('cloneMsg').textContent = 'Voice cloning hiện chỉ hỗ trợ engine tiếng Việt.';
+    $('libCloneMsg').textContent = 'Voice cloning hiện chỉ hỗ trợ engine tiếng Việt.';
+  }
 }
 
 async function poll() {
@@ -33,12 +46,23 @@ async function poll() {
       $('pill').title = `${s.reason} · ${s.engine} ${s.precision}`
         + (s.load_seconds ? ` · loaded in ${s.load_seconds}s` : '');
       if (!busy) $('go').disabled = false;
-      if ($('hint').dataset.loading) {
+      if (s.japanese?.state === 'loading') {
+        const d = s.japanese.download || {};
+        const pct = d.total ? Math.floor((d.done / d.total) * 100) : 0;
+        setPill('loading', `loading Japanese model… ${pct}%`);
+        $('prog').style.width = pct + '%';
+        $('hint').dataset.japaneseLoading = '1';
+        $('hint').textContent = d.total
+          ? `Japanese model: ${(d.done / 1e6).toFixed(0)} / ${(d.total / 1e6).toFixed(0)} MB — first use only`
+          : 'Preparing Japanese model and voice files — first use only.';
+      } else if ($('hint').dataset.loading || $('hint').dataset.japaneseLoading) {
         $('hint').dataset.loading = '';
+        $('hint').dataset.japaneseLoading = '';
         $('hint').textContent = 'Streams as it generates — audio starts before the sentence is finished.';
         $('prog').style.width = '0%';
       }
       if (!$('voice').options.length) await loadVoices();
+      setTimeout(poll, 1500);
       return;
     }
     if (s.state === 'error') {
@@ -212,6 +236,7 @@ initTabs({
 });
 
 $('go').onclick = speak;
+$('voice').addEventListener('change', refreshCloneAvailability);
 $('fname').value = defaultWavName();
 $('stop').onclick = () => {
   abort?.abort();
