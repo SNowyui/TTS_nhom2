@@ -10,6 +10,7 @@ import json
 import logging
 import threading
 import time
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Callable
 
@@ -37,6 +38,23 @@ JAPANESE_VOICES = (
     {"id": "ja:jm_kumo", "label": "日本語 · Kumo (男性)", "is_custom": False, "lang": "ja"},
 )
 VOICE_IDS = {voice["id"].split(":", 1)[1] for voice in JAPANESE_VOICES}
+SETUP_HINT = (
+    "Japanese TTS needs a source install. Install requirements-japanese.txt "
+    "and run python -m unidic download."
+)
+
+
+def japanese_installed() -> bool:
+    return find_spec("kokoro_onnx") is not None and find_spec("misaki") is not None
+
+
+def resolve_japanese_voice(voice: str) -> str | None:
+    prefix, _, name = voice.partition(":")
+    return name if prefix == "ja" and name in VOICE_IDS else None
+
+
+class JapaneseTextError(ValueError):
+    pass
 
 
 def _download_verified(url: str, path: Path, expected_sha256: str | None, progress: Callable | None = None) -> None:
@@ -88,6 +106,21 @@ class JapaneseRuntime:
 
     def load(self) -> None:
         started = time.monotonic()
+        try:
+            from kokoro_onnx import Kokoro
+            from misaki import ja
+        except ImportError as exc:
+            raise RuntimeError(SETUP_HINT) from exc
+
+        try:
+            g2p = ja.JAG2P()
+        except RuntimeError as exc:
+            if "Failed initializing MeCab" in str(exc):
+                raise RuntimeError(
+                    "Japanese dictionary is unavailable. Run python -m unidic download."
+                ) from exc
+            raise
+
         for filename, (url, sha256) in FILES.items():
             path = self.directory / filename
             if path.exists() and _sha256(path) == sha256:
@@ -105,16 +138,7 @@ class JapaneseRuntime:
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError("Could not read Kokoro config.json") from exc
 
-        try:
-            from kokoro_onnx import Kokoro
-            from misaki import ja
-        except ImportError as exc:
-            raise RuntimeError(
-                "Japanese TTS dependencies are missing. Install requirements.txt "
-                "including kokoro-onnx and misaki-fork[ja]."
-            ) from exc
-
-        self.g2p = ja.JAG2P()
+        self.g2p = g2p
         self.engine = Kokoro(
             str(self.directory / "kokoro-v1.0.onnx"),
             str(self.directory / "voices-v1.0.bin"),
@@ -127,9 +151,7 @@ class JapaneseRuntime:
         return [voice.copy() for voice in JAPANESE_VOICES]
 
     def resolve_voice(self, voice: str) -> str | None:
-        if voice.startswith("ja:") and voice[3:] in VOICE_IDS:
-            return voice[3:]
-        return None
+        return resolve_japanese_voice(voice)
 
     def close(self) -> None:
         voices = getattr(self.engine, "voices", None)
@@ -141,6 +163,8 @@ class JapaneseRuntime:
 
     def _generate(self, text: str, voice: str) -> np.ndarray:
         phonemes, _ = self.g2p(text)
+        if not any(symbol.isalpha() for symbol in phonemes):
+            raise JapaneseTextError("text has no pronounceable Japanese content")
         samples, sample_rate = self.engine.create(
             phonemes, voice=voice, speed=1.0, is_phonemes=True
         )

@@ -58,7 +58,14 @@ from .batch import (
     parse_document,
 )
 from .download import ensure_models
-from .japanese import JAPANESE_VOICES, JapaneseRuntime
+from .japanese import (
+    JAPANESE_VOICES,
+    SETUP_HINT,
+    JapaneseRuntime,
+    JapaneseTextError,
+    japanese_installed,
+    resolve_japanese_voice,
+)
 from .settings import DEFAULT_VOICE, Settings, read_settings, write_settings
 
 log = logging.getLogger("vieneu.app")
@@ -149,6 +156,15 @@ DATA = _user_data_dir()
 VOICES_FILE = DATA / "user_voices.json"
 
 
+def _japanese_status() -> dict:
+    enabled = japanese_installed()
+    return {
+        "state": "not_loaded" if enabled else "disabled",
+        "error": None if enabled else SETUP_HINT,
+        "download": {"done": 0, "total": 0},
+    }
+
+
 class State:
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -158,7 +174,7 @@ class State:
         self.error: str | None = None
         self.gpu_name = ""
         self.download = {"active": False, "done": 0, "total": 0, "file": "", "error": None}
-        self.japanese = {"state": "not_loaded", "error": None, "download": {"done": 0, "total": 0}}
+        self.japanese = _japanese_status()
         self.japanese_runtime: JapaneseRuntime | None = None
         self.japanese_lock = threading.Lock()
 
@@ -289,6 +305,8 @@ def _set_japanese_download(done: int, total: int) -> None:
 def _japanese_runtime() -> JapaneseRuntime:
     """Load Kokoro on the first Japanese request, without delaying Vietnamese startup."""
     with STATE.japanese_lock:
+        if STATE.japanese["state"] == "disabled":
+            raise HTTPException(503, SETUP_HINT)
         if STATE.japanese_runtime is not None:
             return STATE.japanese_runtime
         STATE.japanese = {"state": "loading", "error": None, "download": {"done": 0, "total": 0}}
@@ -298,7 +316,8 @@ def _japanese_runtime() -> JapaneseRuntime:
         except Exception as exc:
             STATE.japanese = {"state": "error", "error": f"{type(exc).__name__}: {exc}", "download": STATE.japanese["download"]}
             runtime.close()
-            raise
+            log.exception("Japanese model load failed")
+            raise HTTPException(503, f"Japanese model could not be loaded: {exc}") from exc
         STATE.japanese_runtime = runtime
         STATE.japanese = {"state": "ready", "error": None, "download": STATE.japanese["download"]}
         return runtime
@@ -370,7 +389,7 @@ async def lifespan(app: FastAPI):
         STATE.state, STATE.runtime, STATE.error = "loading", None, None
         STATE.backend, STATE.gpu_name = None, ""
     STATE.japanese_runtime = None
-    STATE.japanese = {"state": "not_loaded", "error": None, "download": {"done": 0, "total": 0}}
+    STATE.japanese = _japanese_status()
     threading.Thread(target=_load, args=(prefer, model_dir, stop_loading), daemon=True).start()
     try:
         yield
@@ -489,7 +508,10 @@ def status():
 
 @app.get("/api/voices")
 def voices():
-    return {"voices": _ready().voices() + [voice.copy() for voice in JAPANESE_VOICES]}
+    voices = _ready().voices()
+    if STATE.japanese["state"] != "disabled":
+        voices += [voice.copy() for voice in JAPANESE_VOICES]
+    return {"voices": voices}
 
 
 async def _pcm_stream(session: Stream):
@@ -515,15 +537,18 @@ async def _pcm_stream(session: Stream):
         session.close()
 
 
+PCM_HEADERS = {
+    "X-Sample-Rate": str(SAMPLE_RATE), "X-Channels": "1",
+    "X-Sample-Format": "s16le", "Cache-Control": "no-store",
+}
+
+
 class _PcmResponse(StreamingResponse):
     def __init__(self, session: Stream):
         self.session = session
         super().__init__(
             _pcm_stream(session), media_type="audio/pcm",
-            headers={
-                "X-Sample-Rate": str(SAMPLE_RATE), "X-Channels": "1",
-                "X-Sample-Format": "s16le", "Cache-Control": "no-store",
-            },
+            headers=PCM_HEADERS,
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -540,35 +565,33 @@ def speech(req: SpeechRequest):
     if not text:
         raise HTTPException(400, "empty text")
 
-    voice = req.voice if req.voice is not None else _preferred_voice(rt)
-    is_japanese = req.lang == "ja" or voice.startswith("ja:")
-    if req.lang == "vi" and voice.startswith("ja:"):
-        raise HTTPException(400, "voice language conflicts with lang=vi")
-    if is_japanese:
-        try:
-            ja_runtime = _japanese_runtime()
-        except Exception as exc:
-            raise HTTPException(503, f"Japanese model could not be loaded: {exc}") from exc
-        if not voice.startswith("ja:"):
-            voice = "ja:jf_alpha"
-        reference = ja_runtime.resolve_voice(voice)
+    if req.lang == "ja" or (req.voice is not None and req.voice.startswith("ja:")):
+        if req.lang == "vi":
+            raise HTTPException(400, "voice language conflicts with lang=vi")
+        voice = req.voice if req.voice is not None else "ja:jf_alpha"
+        reference = resolve_japanese_voice(voice)
         if reference is None:
             raise HTTPException(400, "unknown Japanese voice")
+        if not any(character.isalnum() for character in text):
+            raise HTTPException(400, "text has no pronounceable Japanese content")
+        try:
+            audio = _japanese_runtime().synth(text, reference)
+        except JapaneseTextError as exc:
+            raise HTTPException(400, str(exc)) from exc
         if req.stream:
-            return _PcmResponse(Stream(ja_runtime, text, reference))
-        audio = ja_runtime.synth(text, reference)
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(SAMPLE_RATE)
-            w.writeframes(pcm16(audio))
-        return Response(buf.getvalue(), media_type="audio/wav")
+            # Kokoro renders the entire utterance. Complete synthesis before
+            # sending headers so input errors return JSON instead of a broken stream.
+            chunks = (pcm16(audio[start:start + 4800]) for start in range(0, len(audio), 4800))
+            return StreamingResponse(chunks, media_type="audio/pcm", headers=PCM_HEADERS)
+        return _wav_response(audio)
 
+    voice = req.voice if req.voice is not None else _preferred_voice(rt)
     if req.stream:
         return _PcmResponse(rt.open_stream(text, voice))
+    return _wav_response(rt.synth(text, voice))
 
-    audio = rt.synth(text, voice)
+
+def _wav_response(audio) -> Response:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
@@ -630,15 +653,13 @@ def create_batch(
 ):
     runtime = _ready()
     voice = _preferred_voice(runtime) if voice is None else voice.strip()
-    if voice.startswith("ja:"):
-        try:
-            runtime = _japanese_runtime()
-        except Exception as exc:
-            raise HTTPException(503, f"Japanese model could not be loaded: {exc}") from exc
-    reference = runtime.resolve_voice(voice)
+    japanese = voice.startswith("ja:")
+    reference = resolve_japanese_voice(voice) if japanese else runtime.resolve_voice(voice)
     if reference is None:
         raise HTTPException(400, "unknown voice")
     document = _document(file, text)
+    if japanese:
+        runtime = _japanese_runtime()
     try:
         return _batch_manager().start(runtime, document, reference, output)
     except ValueError as exc:
