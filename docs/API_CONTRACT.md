@@ -32,7 +32,7 @@ proxy có TLS.
 - `sample_rate` là `48000`. `voices` là số giọng hiện có khi `ready`.
 - `voice_library_error` là thông báo khi thư viện giọng tùy chỉnh không đọc được, hoặc `null` khi bình thường. Model vẫn có thể ở trạng thái `ready` và tổng hợp bằng giọng hệ thống.
 - `download` có `active` (boolean), `done` và `total` (byte), `file` (tên tệp hoặc chuỗi rỗng), `error` (chuỗi hoặc `null`).
-- `japanese.state` nhận `disabled`, `not_loaded`, `loading`, `ready` hoặc `error`. Ở trạng thái `disabled`, cài `requirements-japanese.txt` và tải UniDic để bật giọng Nhật. Kokoro chỉ tải khi nhận yêu cầu tiếng Nhật hợp lệ đầu tiên; `japanese.download` có `done` và `total` (byte) trong lần tải model/voice.
+- `japanese.state` nhận `disabled`, `not_loaded`, `loading`, `ready` hoặc `error`. Ở trạng thái `disabled`, cập nhật bản chạy từ mã nguồn bằng `python -m pip install -r requirements.txt` rồi khởi động lại ứng dụng. Kokoro chỉ tải khi nhận yêu cầu tiếng Nhật hợp lệ đầu tiên; `japanese.download` có `done` và `total` (byte) trong lần tải model/voice.
 
 ## Thư viện giọng
 
