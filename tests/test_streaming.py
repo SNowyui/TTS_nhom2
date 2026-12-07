@@ -11,11 +11,12 @@ stream lifecycle, and a fake one reproduces it in milliseconds.
 import asyncio
 import time
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from app.backend import Backend, Runtime
-from app.server import _pcm_stream
+from app.server import _PcmResponse, _pcm_stream
 
 CHUNK_SAMPLES = 64
 PCM_BYTES = CHUNK_SAMPLES * 2  # int16
@@ -150,20 +151,20 @@ class PcmStreamTests(unittest.TestCase):
 
         async def scenario():
             frames = []
+            first_frame = asyncio.Event()
 
             async def consume():
                 async for frame in _pcm_stream(session):
                     frames.append(frame)
+                    first_frame.set()
 
             task = asyncio.ensure_future(consume())
-            for _ in range(300):
-                if frames or task.done():
-                    break
-                await asyncio.sleep(0.01)
-            await asyncio.sleep(0.03)  # let it block on the next chunk
-            task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
+            try:
+                await asyncio.wait_for(first_frame.wait(), timeout=3)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
             return frames
 
         frames = asyncio.run(scenario())
@@ -174,6 +175,19 @@ class PcmStreamTests(unittest.TestCase):
             session.wait(2.0),
             "the producer kept running after its consumer was cancelled",
         )
+        self.assertEqual(takes_chunks(rt, 3), 3)
+
+    def test_cancel_before_response_body_stops_the_producer(self):
+        rt = runtime(FakeEngine(chunks=400))
+        session = rt.open_stream("xin chao", "test", queue_max=2)
+
+        async def scenario():
+            with patch("app.server.StreamingResponse.__call__", side_effect=asyncio.CancelledError):
+                with self.assertRaises(asyncio.CancelledError):
+                    await _PcmResponse(session)({}, None, None)
+
+        asyncio.run(scenario())
+        self.assertTrue(session.wait(2))
         self.assertEqual(takes_chunks(rt, 3), 3)
 
 

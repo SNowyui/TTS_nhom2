@@ -17,10 +17,10 @@ import tempfile
 import threading
 import wave
 from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
 from pathlib import Path
 
-import numpy as np
-from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
@@ -42,8 +42,22 @@ from .backend import (
     VoiceNotFound,
     VoiceReferenceError,
     detect_backend,
+    pcm16,
+)
+from .batch import (
+    CLEANUP_INTERVAL_SECONDS,
+    MAX_DOCUMENT_BYTES,
+    BatchBusy,
+    BatchConflict,
+    BatchError,
+    BatchFormat,
+    BatchManager,
+    BatchNotFound,
+    Document,
+    parse_document,
 )
 from .download import ensure_models
+from .settings import DEFAULT_VOICE, Settings, read_settings, write_settings
 
 log = logging.getLogger("vieneu.app")
 STATIC = Path(__file__).parent / "static"
@@ -56,20 +70,23 @@ VOICE_MULTIPART_OVERHEAD_BYTES = 64 * 1024
 UPLOAD_TOO_LARGE = "audio upload is too large"
 
 
-class VoiceUploadRoute(APIRoute):
+class MultipartUploadRoute(APIRoute):
     """Bound the multipart stream before FastAPI parses or spools it."""
 
     def get_route_handler(self):
         handle = super().get_route_handler()
+        voice_upload = self.path == "/api/voices"
+        detail = UPLOAD_TOO_LARGE if voice_upload else "document upload is too large"
 
         async def limited_handler(request: Request) -> Response:
-            max_body_bytes = MAX_VOICE_UPLOAD_BYTES + VOICE_MULTIPART_OVERHEAD_BYTES
+            max_file_bytes = MAX_VOICE_UPLOAD_BYTES if voice_upload else MAX_DOCUMENT_BYTES
+            max_body_bytes = max_file_bytes + VOICE_MULTIPART_OVERHEAD_BYTES
             try:
                 content_length = int(request.headers.get("content-length", "0"))
             except ValueError as exc:
                 raise HTTPException(400, "invalid Content-Length") from exc
             if content_length > max_body_bytes:
-                raise HTTPException(413, UPLOAD_TOO_LARGE)
+                raise HTTPException(413, detail)
 
             received = 0
 
@@ -80,14 +97,14 @@ class VoiceUploadRoute(APIRoute):
                     received += len(message.get("body", b""))
                     if received > max_body_bytes:
                         # Let the multipart parser close any temporary uploads.
-                        raise MultiPartException(UPLOAD_TOO_LARGE)
+                        raise MultiPartException(detail)
                 return message
 
             try:
                 return await handle(Request(request.scope, receive))
             except StarletteHTTPException as exc:
                 if received > max_body_bytes:
-                    raise HTTPException(413, UPLOAD_TOO_LARGE) from exc
+                    raise HTTPException(413, detail) from exc
                 raise
 
         return limited_handler
@@ -206,14 +223,19 @@ class ServerMiddleware:
             return
 
         path = scope.get("path", "")
+        prefix = scope.get("root_path", "").rstrip("/")
+        if prefix and path.startswith(prefix + "/"):
+            path = path[len(prefix):]
         method = scope.get("method", "")
+        headers = dict(scope.get("headers", []))
+        preflight = method == "OPTIONS" and b"origin" in headers and b"access-control-request-method" in headers
         if (
             self.api_key
             and path.startswith("/api/")
             and path != "/api/health"
-            and method != "OPTIONS"
+            and not preflight
         ):
-            supplied = dict(scope.get("headers", [])).get(b"x-api-key", b"")
+            supplied = headers.get(b"x-api-key", b"")
             if not hmac.compare_digest(supplied, self.api_key):
                 response = JSONResponse(
                     {"detail": "Missing or invalid X-API-Key"},
@@ -255,9 +277,12 @@ def _set_download(info: dict) -> None:
         STATE.download = info
 
 
-def _load(prefer: str, model_dir: Path | None) -> None:
+def _load(prefer: str, model_dir: Path | None, stop: threading.Event | None = None) -> None:
+    runtime = None
     try:
         backend = detect_backend(prefer)
+        if backend.device == "cpu" and "VIENEU_PRECISION" not in os.environ:
+            backend = replace(backend, precision=read_settings(DATA).precision)
         if backend.device == "cuda":
             from .backend import probe_gpu
             STATE.gpu_name = probe_gpu()[2]
@@ -268,38 +293,76 @@ def _load(prefer: str, model_dir: Path | None) -> None:
             model_dir = ensure_models(DATA / "models" / "bundle", backend.precision, _set_download)
 
         runtime = Runtime(backend, model_dir)
-        STATE.backend = backend
         with STATE.lock:
-            STATE.runtime = runtime
+            if stop is not None and stop.is_set():
+                return
+            STATE.backend = backend
         runtime.load()
         runtime.load_voices(VOICES_FILE)
         runtime.warmup()
         with STATE.lock:
+            if stop is not None and stop.is_set():
+                return
+            STATE.runtime = runtime
             STATE.state = "ready"
         log.info("model ready: %s/%s in %.1fs", backend.engine, backend.device, runtime.load_seconds)
     except Exception as exc:  # surface the real reason in the UI, don't swallow it
         log.exception("model load failed")
         with STATE.lock:
-            STATE.state = "error"
-            STATE.error = f"{type(exc).__name__}: {exc}"
+            if stop is None or not stop.is_set():
+                STATE.state = "error"
+                STATE.error = f"{type(exc).__name__}: {exc}"
+    finally:
+        if runtime is not None and STATE.runtime is not runtime:
+            runtime.close()
+
+
+async def _expire_batches(batches: BatchManager, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(batches.expire)
+        except OSError:
+            log.exception("Unable to clean up expired batch files")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=CLEANUP_INTERVAL_SECONDS)
+        except asyncio.TimeoutError:
+            pass
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     DATA.mkdir(parents=True, exist_ok=True)
+    batches = BatchManager(DATA / "batch", capacity=CPU_QUEUE.capacity)
+    stop_cleanup = asyncio.Event()
+    cleanup = asyncio.create_task(_expire_batches(batches, stop_cleanup))
+    app.state.batches = batches
+    stop_loading = threading.Event()
     prefer = app.state.prefer
     model_dir = app.state.model_dir
-    threading.Thread(target=_load, args=(prefer, model_dir), daemon=True).start()
-    yield
-    if STATE.runtime:
-        STATE.runtime.close()
+    with STATE.lock:
+        STATE.state, STATE.runtime, STATE.error = "loading", None, None
+        STATE.backend, STATE.gpu_name = None, ""
+    threading.Thread(target=_load, args=(prefer, model_dir, stop_loading), daemon=True).start()
+    try:
+        yield
+    finally:
+        with STATE.lock:
+            stop_loading.set()
+            runtime = STATE.runtime
+        stop_cleanup.set()
+        await cleanup
+        await asyncio.to_thread(batches.close)
+        if runtime is not None:
+            await asyncio.to_thread(runtime.close)
 
 
 app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan)
 app.state.prefer = "auto"
 app.state.model_dir = None
+app.state.shutdown = None
+app.state.batches = None
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
-voice_upload_router = APIRouter(route_class=VoiceUploadRoute)
+upload_router = APIRouter(route_class=MultipartUploadRoute)
 app.add_middleware(
     ServerMiddleware,
     api_key=API_KEY,
@@ -310,7 +373,7 @@ app.add_middleware(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Key"],
     expose_headers=["X-Sample-Rate", "X-Channels", "X-Sample-Format"],
 )
@@ -331,7 +394,7 @@ async def voice_library_error(_request, exc: VoiceLibraryError):
 
 class SpeechRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
-    voice: str = "Minh Quân"
+    voice: str | None = None
     stream: bool = True
 
 
@@ -345,6 +408,15 @@ def _ready() -> Runtime:
     if STATE.state != "ready" or STATE.runtime is None:
         raise HTTPException(425, "model still loading")
     return STATE.runtime
+
+
+def _preferred_voice(runtime: Runtime) -> str:
+    configured = read_settings(DATA).default_voice
+    for voice in (configured, DEFAULT_VOICE):
+        if runtime.resolve_voice(voice) is not None:
+            return voice
+    voices = runtime.voices()
+    return voices[0]["id"] if voices else configured
 
 
 def _voice_name(name: str) -> str:
@@ -396,11 +468,12 @@ async def _pcm_stream(session: Stream):
     """
     try:
         while True:
+            finished = session.finished
             chunk = session.take()
             if chunk is not None:
-                yield (np.clip(chunk, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+                yield pcm16(chunk)
                 continue
-            if session.finished:
+            if finished:
                 if session.error is not None:
                     raise session.error
                 return
@@ -409,24 +482,34 @@ async def _pcm_stream(session: Stream):
         session.close()
 
 
+class _PcmResponse(StreamingResponse):
+    def __init__(self, session: Stream):
+        self.session = session
+        super().__init__(
+            _pcm_stream(session), media_type="audio/pcm",
+            headers={
+                "X-Sample-Rate": str(SAMPLE_RATE), "X-Channels": "1",
+                "X-Sample-Format": "s16le", "Cache-Control": "no-store",
+            },
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.session.close()
+
+
 @app.post("/api/speech")
 def speech(req: SpeechRequest):
     rt = _ready()
-    text, voice = req.text.strip(), req.voice
+    text = req.text.strip()
     if not text:
         raise HTTPException(400, "empty text")
 
+    voice = req.voice if req.voice is not None else _preferred_voice(rt)
     if req.stream:
-        return StreamingResponse(
-            _pcm_stream(rt.open_stream(text, voice)),
-            media_type="audio/pcm",
-            headers={
-                "X-Sample-Rate": str(SAMPLE_RATE),
-                "X-Channels": "1",
-                "X-Sample-Format": "s16le",
-                "Cache-Control": "no-store",
-            },
-        )
+        return _PcmResponse(rt.open_stream(text, voice))
 
     audio = rt.synth(text, voice)
     buf = io.BytesIO()
@@ -434,11 +517,11 @@ def speech(req: SpeechRequest):
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(SAMPLE_RATE)
-        w.writeframes((np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+        w.writeframes(pcm16(audio))
     return Response(buf.getvalue(), media_type="audio/wav")
 
 
-@voice_upload_router.post("/api/voices", responses={413: {"description": "Audio upload is too large"}})
+@upload_router.post("/api/voices", responses={413: {"description": "Audio upload is too large"}})
 def clone_voice(name: str = Form(...), audio: UploadFile = File(...)):
     # FastAPI runs sync routes in its threadpool, including the copy and encode.
     rt = _ready()
@@ -454,7 +537,108 @@ def clone_voice(name: str = Form(...), audio: UploadFile = File(...)):
     return {"ok": True, "voices": rt.voices()}
 
 
-app.include_router(voice_upload_router)
+def _batch_manager() -> BatchManager:
+    if app.state.batches is None:
+        raise HTTPException(503, "batch worker is unavailable")
+    return app.state.batches
+
+
+def _document(file: UploadFile | None, text: str | None) -> Document:
+    if file is not None and file.size is not None and file.size > MAX_DOCUMENT_BYTES:
+        raise HTTPException(413, "document upload is too large")
+    try:
+        return parse_document(file.file if file else None, file.filename if file else None, text)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.exception_handler(BatchError)
+async def batch_error(_request, exc: BatchError):
+    codes = {BatchNotFound: 404, BatchConflict: 409, BatchBusy: 429}
+    headers = {"Retry-After": "1"} if isinstance(exc, BatchBusy) else None
+    return JSONResponse({"detail": str(exc)}, status_code=codes[type(exc)], headers=headers)
+
+
+@upload_router.post("/api/batch/preview")
+def preview_document(file: UploadFile | None = File(None), text: str | None = Form(None)):
+    return asdict(_document(file, text))
+
+
+@upload_router.post("/api/batch", status_code=202)
+def create_batch(
+    file: UploadFile | None = File(None),
+    text: str | None = Form(None),
+    voice: str | None = Form(None),
+    output: BatchFormat = Form("wav"),
+):
+    runtime = _ready()
+    voice = _preferred_voice(runtime) if voice is None else voice.strip()
+    reference = runtime.resolve_voice(voice)
+    if reference is None:
+        raise HTTPException(400, "unknown voice")
+    document = _document(file, text)
+    try:
+        return _batch_manager().start(runtime, document, reference, output)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+app.include_router(upload_router)
+
+
+@app.get("/api/batch/{job_id}")
+def batch_status(job_id: str):
+    return _batch_manager().status(job_id)
+
+
+@app.delete("/api/batch/{job_id}", status_code=202)
+def cancel_batch(job_id: str):
+    return _batch_manager().cancel(job_id)
+
+
+class _BatchResult(FileResponse):
+    def __init__(self, path: Path, release, name: str):
+        self.release = release
+        media_type = "audio/wav" if path.suffix == ".wav" else "application/zip"
+        super().__init__(path, filename=name, media_type=media_type)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.release()
+
+
+@app.get("/api/batch/{job_id}/result")
+def batch_result(job_id: str):
+    path, release = _batch_manager().borrow_result(job_id)
+    return _BatchResult(path, release, f"batch-{job_id}{path.suffix}")
+
+
+@app.get("/api/settings", response_model=Settings)
+def get_settings():
+    return read_settings(DATA)
+
+
+@app.put("/api/settings", response_model=Settings)
+def put_settings(settings: Settings):
+    write_settings(DATA, settings)
+    return settings
+
+
+@app.post("/api/shutdown", status_code=202)
+def shutdown(request: Request, background: BackgroundTasks):
+    if MODE != "desktop":
+        raise HTTPException(403, "shutdown is only available in desktop mode")
+    local = {"localhost", "127.0.0.1", "::1"}
+    if request.client is None or request.client.host not in local or request.url.hostname not in local:
+        raise HTTPException(403, "shutdown requires a local desktop request")
+    if request.headers.get("origin") not in (None, f"{request.url.scheme}://{request.url.netloc}"):
+        raise HTTPException(403, "shutdown requires the same origin")
+    if app.state.shutdown is None:
+        raise HTTPException(503, "desktop launcher is unavailable")
+    background.add_task(app.state.shutdown)
+    return {"ok": True}
 
 
 @app.patch("/api/voices/{voice_id:path}")

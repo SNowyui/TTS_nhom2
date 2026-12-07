@@ -70,7 +70,7 @@ Nếu `user_voices.json` bị hỏng, sai cấu trúc hoặc không đọc đư�
 {"text": "Xin chào.", "voice": "Mai Anh", "stream": true}
 ```
 
-`text` bắt buộc và dài 1–3000 ký tự. Nội dung chỉ gồm khoảng trắng trả `400`. `voice` mặc định là `Minh Quân`, `stream` mặc định là `true`.
+`text` bắt buộc và dài 1–3000 ký tự. Nội dung chỉ gồm khoảng trắng trả `400`. Khi bỏ qua `voice`, ứng dụng dùng `default_voice` trong cài đặt. `stream` mặc định là `true`.
 
 | `stream` | Phản hồi `200 OK` |
 | --- | --- |
@@ -87,24 +87,26 @@ với `WWW-Authenticate: ApiKey`. Hàng đợi CPU đầy trả `429` với head
 liveness. CORS chỉ cho các origin trong `VIENEU_CORS_ORIGINS`; `OPTIONS`
 preflight không cần API key.
 
-## Đề xuất API để nhóm thống nhất cho Tuần 2
+## Đọc tài liệu và phụ đề
 
-| Endpoint | Yêu cầu và phản hồi đề xuất |
+| Endpoint | Yêu cầu và phản hồi |
 | --- | --- |
-| `POST /api/batch` | Multipart gồm `file` (`.txt`, `.srt` hoặc `.docx`), `voice` là ID giọng và `output` là `wav` hoặc `zip`. Trả `202` với `id` và `state`. |
-| `GET /api/batch/{id}` | Trả `id`, `state`, `completed`, `total` và `error`. Trạng thái đề xuất gồm `queued`, `running`, `ready`, `cancelled`, `error`. Khi `ready`, trả thêm `result_url`. ID chưa tồn tại trả `404`. |
-| `GET /api/batch/{id}/result` | Trả `audio/wav` hoặc `application/zip` khi kết quả sẵn sàng. Tác vụ chưa có kết quả trả `409`, ID chưa tồn tại trả `404`. |
-| `DELETE /api/batch/{id}` | Yêu cầu hủy tác vụ đang chờ hoặc đang chạy, trả `202` khi nhận yêu cầu. Client đọc `GET /api/batch/{id}` để xác nhận `cancelled`. |
-| `GET` và `PATCH /api/settings` | Đọc và cập nhật một phần cấu hình. TTS-4 chốt danh sách trường và giá trị mặc định của `settings.json`. |
+| `POST /api/batch/preview` | Multipart với `file` (`.txt`, `.srt`, `.docx`) hoặc `text` (văn bản dán). Trả `200` với `format` và mảng `segments`. Có thể preview trong khi model đang tải. |
+| `POST /api/batch` | Cùng trường `file` hoặc `text` như preview, thêm `voice` (mặc định theo cài đặt) và `output` (`wav` hoặc `zip`, mặc định `wav`). Trả `202` với trạng thái tác vụ. |
+| `GET /api/batch/{id}` | Trả `id`, `state`, `completed`, `total`, `cancel_requested` và `error`. Trạng thái gồm `queued`, `running`, `ready`, `cancelled` và `error`. Khi `ready`, trả thêm `result_url`. |
+| `GET /api/batch/{id}/result` | Trả `audio/wav` hoặc `application/zip` dưới dạng tệp tải xuống. Tác vụ chưa có kết quả trả `409`. |
+| `DELETE /api/batch/{id}` | Nhận yêu cầu hủy và trả `202` với trạng thái tác vụ. Kiểm tra lại `GET /api/batch/{id}` để xác nhận `cancelled`. Tác vụ đã ở `ready` hoặc `error` trả `409`. |
 
-### Dữ liệu TXT/SRT để TTS-1 và TTS-3 cùng duyệt
+ID chưa tồn tại hoặc đã hết hạn trả `404`. Upload file quá 10 MiB trả `413`. Batch có một worker với số chỗ chờ bằng `VIENEU_CPU_QUEUE_SIZE`. Khi đầy, thụ lý batch mới trả `429` với `Retry-After: 1`. Batch dùng cùng khóa CPU với tổng hợp và nhân bản giọng. Hủy dừng sau khung inference đang chạy, hoặc dừng ngay khi job đang chờ khóa. Kết quả và bản ghi hết hạn sau một giờ kể từ khi job kết thúc. File đang được tải giữ đến khi tải xong. Kết quả được lưu tạm trong `DATA/batch`.
 
-TXT và SRT dùng UTF-8 và chấp nhận BOM. Batch có thể dùng trực tiếp hai kiểu đầu ra trong bảng. [Mã parser của TTS-3](https://github.com/SNowyui/vieneu-tts-app/blob/e47854156bda060b8596a6fdad120f2c438731b2/app/text_proc.py)
+### Đoạn văn bản và mốc thời gian
 
-| Định dạng | Dữ liệu trả về từ parser | Đơn vị tiến độ đề xuất |
+TXT và SRT dùng UTF-8 và chấp nhận BOM. Preview và batch chia văn bản qua `app/text_proc.py`, giữ chữ viết tắt như `TP.` và bỏ thẻ HTML trong nội dung SRT. DOCX lấy văn bản từ thân tài liệu theo thứ tự xuất hiện, kể cả trong bảng.
+
+| Định dạng | Mục trong `segments` | Đơn vị tiến độ |
 | --- | --- | --- |
-| TXT | `parse_txt()` trả `list[str]` theo thứ tự xuất hiện, sau khi chuẩn hóa và chia đoạn. Mỗi đoạn tối đa `max_chars`, mặc định 250 ký tự. | Một đoạn văn bản. |
-| SRT | `parse_srt()` trả danh sách mục có `index` (số thứ tự gốc), `start_ms`, `end_ms` và `text` đã chuẩn hóa. | Một mục phụ đề. |
+| TXT, DOCX và văn bản dán | `index` bắt đầu từ 1, `text` tối đa 250 ký tự và hai mốc thời gian là `null`. | Một đoạn văn bản. |
+| SRT | `index` là số thứ tự gốc, `start_ms` và `end_ms` là mốc mili giây, `text` đã chuẩn hóa. | Một mục phụ đề. |
 
 Ví dụ một mục SRT sau khi phân tích.
 
@@ -112,8 +114,13 @@ Ví dụ một mục SRT sau khi phân tích.
 {"index": 1, "start_ms": 1000, "end_ms": 4000, "text": "Xin chào!"}
 ```
 
-- `start_ms` và `end_ms` là số nguyên tính bằng mili giây kể từ đầu tài liệu. `00:00:01,000 --> 00:00:04,000` tương ứng từ 1.000 đến 4.000 ms. Parser yêu cầu `end_ms > start_ms`. Hợp đồng đề xuất giữ thứ tự gốc của parser và diễn giải mốc thời gian theo khoảng `[start_ms, end_ms)`.
-- Đề xuất đọc và kiểm tra tệp trước khi trả `202`. Trả `400` với `{"detail": "thông báo"}` khi tệp sai định dạng, không giải mã được UTF-8, SRT sai cú pháp/thời gian hoặc không có nội dung có thể đọc. Trả `422` khi thiếu trường multipart hoặc trường yêu cầu sai schema. Lỗi lưu hoặc đọc tệp tạm phía máy chủ trước khi tạo job trả `500`.
-- Nếu phát sinh lỗi sau khi đã nhận job, `GET /api/batch/{id}` vẫn trả `200` với `state: "error"` và trường `error` mô tả nguyên nhân. Cách ghép khi các mục phụ đề chồng thời gian hoặc âm thanh dài hơn khung phụ đề là mục cần TTS-1 và TTS-3 thống nhất trước khi tích hợp đầu ra WAV.
+- WAV là PCM 16-bit little-endian mono 48 kHz. Với TXT và DOCX, các đoạn được nối tiếp. Với SRT, WAV đặt từng mục vào khoảng `[start_ms, end_ms)`, giữ khoảng trống bằng im lặng và cắt phần âm thanh vượt mốc kết thúc. Các mục chồng thời gian được trộn và giới hạn biên độ PCM. ZIP có một WAV độc lập cho mỗi đoạn hoặc mục phụ đề theo thứ tự nguồn, đặt tên `0001.wav`, `0002.wav` và tiếp tục như vậy.
+- Backend kiểm tra đầu vào trước khi trả `202`. Định dạng tệp sai, UTF-8 lỗi, SRT sai cú pháp hoặc thời gian, đầu vào rỗng, hoặc gửi đồng thời `file` và `text` trả `400`. Giá trị `output` sai schema trả `422`.
+- Khi sinh âm thanh lỗi sau lúc nhận job, endpoint trạng thái trả `200` với `state` là `error` và trường `error` giải thích nguyên nhân.
 
-Các endpoint batch và settings trong bảng trên vẫn đang chờ nhóm duyệt.
+## Cài đặt và tắt ứng dụng
+
+- `GET /api/settings` trả `default_voice` và `precision`. Giá trị mặc định là `Minh Quân` và `fp32`.
+- `PUT /api/settings` lưu cấu hình vào `DATA/settings.json` và trả `200` với cấu hình đã lưu. Gửi cả hai trường để giữ lựa chọn hiện tại khi thay đổi một trường. `precision` nhận `fp32` hoặc `int8`. Khi giọng đã lưu không có trong model đang chạy, ứng dụng thử giọng mặc định rồi dùng giọng khả dụng đầu tiên.
+- Giọng mới áp dụng cho các yêu cầu tiếp theo có bỏ qua `voice`. Độ chính xác CPU áp dụng khi khởi động lại. Biến `VIENEU_PRECISION`, nếu có, được ưu tiên hơn cấu hình đã lưu.
+- `POST /api/shutdown` nhận lệnh từ địa chỉ loopback khi chạy Desktop bằng `run.py` và trả `202` với `{"ok": true}` trước khi tắt. Chế độ server và yêu cầu từ origin khác trả `403`. Nếu chạy bằng launcher không cung cấp callback tắt app thì trả `503`.
