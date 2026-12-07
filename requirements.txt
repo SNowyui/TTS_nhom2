@@ -13,10 +13,6 @@ jaconv>=0.4,<1
 mojimoji>=0.0.13,<0.1
 unidic-lite==1.0.8
 
-# Local Vietnamese to Japanese translation.
-ctranslate2>=4.8.3,<5
-sentencepiece>=0.2,<0.3
-
 # GPU (CUDA >= 12.8) is a separate step, in this order:
 #   pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
 #   pip install "transformers==4.57.6"
