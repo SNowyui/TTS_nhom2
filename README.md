@@ -72,6 +72,28 @@ python run.py --backend gpu
 
 Opens `http://127.0.0.1:8765` (`--port`, `--host`, `--no-browser` available).
 
+## Japanese TTS (Kokoro ONNX)
+
+Japanese speech uses Kokoro ONNX on CPU and Misaki's Japanese G2P. Install the
+current dependencies with `python -m pip install -r requirements.txt`. The first
+Japanese request downloads the versioned ONNX model and voice pack into
+`DATA/models/ja` (about 340 MB total); later launches use those local files.
+The downloads are SHA-256 checked. Model files stay in the data directory and
+must not be committed to Git.
+
+Choose one of the `日本語 · …` entries in the Voice list, enter Japanese text,
+and press **Generate**. The endpoint also accepts
+`{"text":"こんにちは。","lang":"ja","stream":true}`; callers may pass
+`voice:"ja:jf_alpha"` or `voice:"ja:jm_kumo"`. Output keeps the app's existing
+48 kHz, mono, signed 16-bit PCM contract. Kokoro currently synthesizes a full
+Japanese utterance before returning its first audio chunk, so Japanese first
+audio can take longer than the Vietnamese stream. Voice cloning remains
+Vietnamese-only.
+
+The Kokoro model, Python package and voice assets have separate licensing
+terms. Check the current terms for the exact model and voice pack before
+redistributing them in an installer or Docker image.
+
 ## Backend selection
 
 | `--backend` | CUDA present | Result |
