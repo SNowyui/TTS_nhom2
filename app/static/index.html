@@ -27,18 +27,28 @@
     <div class="card">
       <textarea id="text" placeholder="Nhập văn bản cần đọc…">Xin chào, đây là bản thử nghiệm chuyển văn bản thành giọng nói ngay trên máy.</textarea>
       <div class="row">
-        <select id="voice" aria-label="Voice"></select>
-        <button id="go">Generate</button>
+        <label for="language">Ngôn ngữ</label>
+        <select id="language">
+          <option value="vi">Tiếng Việt</option>
+          <option value="ja">Tiếng Nhật (日本語)</option>
+        </select>
+        <label for="voice">Giọng đọc</label>
+        <select id="voice" disabled></select>
+      </div>
+      <p id="languageNote" class="hint" role="status" hidden></p>
+      <div class="row">
+        <button id="go" disabled>Generate</button>
+        <button id="previewVoice" class="ghost" type="button" disabled>Nghe thử</button>
         <button id="stop" class="ghost" disabled>Stop</button>
         <span class="meta" id="meta"></span>
       </div>
       <div class="row">
         <label class="hint" for="fname">File name</label>
         <input type="text" id="fname" spellcheck="false" autocomplete="off" />
-        <button id="save" class="ghost">Save WAV</button>
+        <button id="save" class="ghost" disabled>Save WAV</button>
       </div>
       <div class="bar"><i id="prog"></i></div>
-      <div class="hint" id="hint">Streams as it generates — audio starts before the sentence is finished.</div>
+      <div class="hint" id="hint"></div>
       <div class="err" id="err"></div>
 
       <details>
