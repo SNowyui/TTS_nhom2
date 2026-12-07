@@ -1,9 +1,12 @@
 import threading
 import unittest
+from unittest.mock import patch
 
 import numpy as np
+from fastapi import HTTPException
 
-from app.japanese import JapaneseRuntime
+from app import server
+from app.japanese import JapaneseRuntime, JapaneseTextError
 
 
 class FakeKokoro:
@@ -32,10 +35,36 @@ class JapaneseRuntimeTests(unittest.TestCase):
         self.assertEqual(sum(len(chunk) for chunk in chunks), 4800)
         self.assertTrue(np.isfinite(np.concatenate(chunks)).all())
 
+    def test_unpronounceable_input_stops_before_inference(self):
+        self.runtime.g2p = lambda text: ("❓。", [])
+        with self.assertRaises(JapaneseTextError):
+            self.runtime.synth("😀", "jf_alpha")
+
     def test_cancelled_request_does_not_run_inference(self):
         cancel = threading.Event()
         cancel.set()
         self.assertEqual(list(self.runtime.iter_audio("こんにちは", "jf_alpha", cancel)), [])
+
+
+class JapaneseRequestTests(unittest.TestCase):
+    def test_invalid_requests_do_not_load_model(self):
+        with patch.object(server, "_ready"), patch.object(server, "_japanese_runtime") as load:
+            for request in (
+                server.SpeechRequest(text="こんにちは", voice="ja:unknown"),
+                server.SpeechRequest(text="こんにちは", voice="Vietnamese", lang="ja"),
+                server.SpeechRequest(text="！？", lang="ja"),
+            ):
+                with self.subTest(request=request), self.assertRaises(HTTPException) as error:
+                    server.speech(request)
+                self.assertEqual(error.exception.status_code, 400)
+            load.assert_not_called()
+
+    def test_invalid_batch_document_does_not_load_model(self):
+        with patch.object(server, "_ready"), patch.object(server, "_japanese_runtime") as load:
+            with self.assertRaises(HTTPException) as error:
+                server.create_batch(file=None, text=None, voice="ja:jf_alpha", output="wav")
+            self.assertEqual(error.exception.status_code, 400)
+            load.assert_not_called()
 
 
 if __name__ == "__main__":
