@@ -12,6 +12,51 @@ let abort = null;
 let voiceLibCtrl = null;
 let settingsCtrl = null;
 let batchCtrl = null;
+let voices = [];
+let modelReady = false;
+const selectedVoices = new Map();
+const previewSamples = {
+  vi: 'Xin chào, đây là bản nghe thử giọng đọc từ VieNeu TTS.',
+  ja: 'こんにちは。音声の試聴です。',
+};
+
+function voiceLanguage(voice) {
+  return voice.lang === 'ja' || voice.id.startsWith('ja:') ? 'ja' : 'vi';
+}
+
+function updateSpeechControls() {
+  const disabled = !modelReady || !$('voice').value || busy;
+  $('go').disabled = disabled;
+  $('previewVoice').disabled = disabled;
+  $('save').disabled = disabled;
+}
+
+function renderVoices() {
+  const language = $('language').value;
+  const select = $('voice');
+  const options = voices.filter((voice) => voiceLanguage(voice) === language);
+  select.replaceChildren(...options.map(({ id, label }) => new Option(label, id)));
+  const selected = selectedVoices.get(language);
+  if (options.some(({ id }) => id === selected)) select.value = selected;
+  select.disabled = !options.length;
+
+  $('text').placeholder = language === 'ja' ? 'Nhập văn bản tiếng Nhật…' : 'Nhập văn bản cần đọc…';
+  const note = $('languageNote');
+  note.hidden = language !== 'ja' || !modelReady || Boolean(options.length);
+  note.textContent = note.hidden ? '' :
+    'Chưa cài giọng Nhật. Hãy cài requirements-japanese.txt, chạy python -m unidic download rồi khởi động lại ứng dụng.';
+  updateSpeechControls();
+}
+
+function selectVoice(id) {
+  const voice = voices.find((item) => item.id === id);
+  if (!voice) return false;
+  const language = voiceLanguage(voice);
+  $('language').value = language;
+  selectedVoices.set(language, id);
+  renderVoices();
+  return true;
+}
 
 function setPill(state, text) {
   $('dot').className = 'dot ' + (state === 'ready' ? 'ready' : state === 'error' ? 'error' : '');
@@ -19,11 +64,8 @@ function setPill(state, text) {
 }
 
 async function loadVoices() {
-  const { voices } = await fetchVoices();
-  const select = $('voice');
-  const selected = select.value;
-  select.replaceChildren(...voices.map(({ id, label }) => new Option(label, id)));
-  if (voices.some(({ id }) => id === selected)) select.value = selected;
+  ({ voices } = await fetchVoices());
+  renderVoices();
   return voices;
 }
 
@@ -35,8 +77,12 @@ async function poll() {
       setPill('ready', `${dev} · ${s.voices} voices`);
       $('pill').title = `${s.reason} · ${s.engine} ${s.precision}`
         + (s.load_seconds ? ` · loaded in ${s.load_seconds}s` : '');
-      if (!busy) $('go').disabled = false;
-      if (s.japanese?.state === 'loading') {
+      if (!modelReady) {
+        await loadVoices();
+        modelReady = true;
+        renderVoices();
+      }
+      if (s.japanese?.state === 'loading' && $('language').value === 'ja') {
         const d = s.japanese.download || {};
         const pct = d.total ? Math.floor((d.done / d.total) * 100) : 0;
         setPill('loading', `loading Japanese model… ${pct}%`);
@@ -48,13 +94,14 @@ async function poll() {
       } else if ($('hint').dataset.loading || $('hint').dataset.japaneseLoading) {
         $('hint').dataset.loading = '';
         $('hint').dataset.japaneseLoading = '';
-        $('hint').textContent = 'Streams as it generates — audio starts before the sentence is finished.';
+        $('hint').textContent = '';
         $('prog').style.width = '0%';
       }
-      if (!$('voice').options.length) await loadVoices();
       setTimeout(poll, 1500);
       return;
     }
+    modelReady = false;
+    renderVoices();
     if (s.state === 'error') {
       setPill('error', 'model failed to load');
       $('err').textContent = (s.download && s.download.error) || s.error || 'unknown error';
@@ -73,9 +120,10 @@ async function poll() {
       $('hint').dataset.loading = '1';
       $('hint').textContent = 'loading the model into memory…';
     }
-    $('go').disabled = true;
     setTimeout(poll, 700);
   } catch {
+    modelReady = false;
+    renderVoices();
     setPill('loading', 'backend offline');
     setTimeout(poll, 1200);
   }
@@ -83,11 +131,11 @@ async function poll() {
 
 async function speak(text = $('text').value, voice = $('voice').value) {
   text = text.trim();
-  if (!text || busy) return;
+  if (!text || !voice || !modelReady || busy) return;
   const cfg = settingsCtrl?.getSettings();
   if (!cfg || cfg.autoClearError) $('err').textContent = '';
   busy = true;
-  $('go').disabled = true;
+  updateSpeechControls();
   $('stop').disabled = false;
   $('prog').style.width = '0%';
   abort = new AbortController();
@@ -106,8 +154,9 @@ async function speak(text = $('text').value, voice = $('voice').value) {
   } catch (e) {
     if (e.name !== 'AbortError') $('err').textContent = e.message;
   } finally {
+    abort = null;
     busy = false;
-    $('go').disabled = false;
+    updateSpeechControls();
     $('stop').disabled = true;
     $('prog').style.width = '100%';
   }
@@ -115,7 +164,8 @@ async function speak(text = $('text').value, voice = $('voice').value) {
 
 async function saveWav() {
   const text = $('text').value.trim();
-  if (!text) return;
+  const voice = $('voice').value;
+  if (!text || !voice || !modelReady || busy) return;
   const fname = cleanWavName($('fname').value);
   $('fname').value = fname;
   const cfg = settingsCtrl?.getSettings();
@@ -135,7 +185,7 @@ async function saveWav() {
 
   $('meta').textContent = 'rendering…';
   try {
-    const res = await requestSpeech({ text, voice: $('voice').value, stream: false });
+    const res = await requestSpeech({ text, voice, stream: false });
     const blob = await res.blob();
     if (handle) {
       const w = await handle.createWritable();
@@ -165,7 +215,7 @@ async function clone() {
     await cloneVoice(name, file);
     await loadVoices();
     await voiceLibCtrl?.refresh();
-    $('voice').value = name;
+    selectVoice(name);
     $('cloneMsg').textContent = 'added';
   } catch (e) {
     $('cloneMsg').textContent = e.message;
@@ -183,18 +233,15 @@ voiceLibCtrl = initVoiceLibrary({
   cloneVoice: async (name, file) => {
     await cloneVoice(name, file);
     await loadVoices();
-    $('voice').value = name;
+    selectVoice(name);
   },
   onSelectVoice: (voiceId) => {
-    $('voice').value = voiceId;
-    $('voice').dispatchEvent(new Event('change', { bubbles: true }));
-    switchTab('tts');
+    if (selectVoice(voiceId)) switchTab('tts');
   },
   onPreviewVoice: (voiceId, sampleText) => {
-    $('voice').value = voiceId;
+    if (!selectVoice(voiceId)) return;
     switchTab('tts');
-    const previewText = voiceId.startsWith('ja:') ? 'こんにちは。音声の試聴です。' : sampleText;
-    speak(previewText, voiceId);
+    speak($('language').value === 'ja' ? previewSamples.ja : sampleText, voiceId);
   },
 });
 
@@ -202,13 +249,14 @@ batchCtrl = initBatch({
   getVoice: () => $('voice').value,
   streamSpeech: async (opts) => {
     if (busy) throw new Error('Engine đang bận xử lý một tác vụ khác.');
+    if (!$('voice').value) throw new Error('Hãy chọn một giọng đọc trong tab TTS.');
     busy = true;
-    $('go').disabled = true;
+    updateSpeechControls();
     try {
       return await streamSpeech(opts);
     } finally {
       busy = false;
-      $('go').disabled = false;
+      updateSpeechControls();
     }
   },
   stopPlayback,
@@ -225,14 +273,18 @@ initTabs({
   },
 });
 
+$('language').addEventListener('change', renderVoices);
+$('voice').addEventListener('change', () => {
+  selectedVoices.set($('language').value, $('voice').value);
+  updateSpeechControls();
+});
 $('go').onclick = () => speak();
+$('previewVoice').onclick = () => speak(previewSamples[$('language').value], $('voice').value);
 $('fname').value = defaultWavName();
 $('stop').onclick = () => {
   abort?.abort();
   batchCtrl?.stop();
   stopPlayback();
-  busy = false;
-  $('go').disabled = false;
   $('stop').disabled = true;
 };
 $('save').onclick = saveWav;
