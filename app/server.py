@@ -58,6 +58,7 @@ from .batch import (
     parse_document,
 )
 from .download import ensure_models
+from .translation import TranslationRuntime, japanese_input
 from .japanese import (
     JAPANESE_VOICES,
     SETUP_HINT,
@@ -175,6 +176,7 @@ class State:
         self.gpu_name = ""
         self.download = {"active": False, "done": 0, "total": 0, "file": "", "error": None}
         self.japanese = _japanese_status()
+        self.translator = TranslationRuntime(DATA / "models" / "translate-vi-ja")
         self.japanese_runtime: JapaneseRuntime | None = None
         self.japanese_lock = threading.Lock()
 
@@ -221,7 +223,7 @@ class CpuQueueLimiter:
 class ServerMiddleware:
     """Apply optional API-key auth and bound expensive CPU requests."""
 
-    _CPU_REQUESTS = {("/api/speech", "POST"), ("/api/voices", "POST")}
+    _CPU_REQUESTS = {("/api/speech", "POST"), ("/api/voices", "POST"), ("/api/translate", "POST")}
 
     def __init__(
         self,
@@ -269,8 +271,7 @@ class ServerMiddleware:
         backend = self.state.backend
         if (
             (path, method) in self._CPU_REQUESTS
-            and backend is not None
-            and backend.device == "cpu"
+            and (path == "/api/translate" or (backend is not None and backend.device == "cpu"))
         ):
             lease = self.queue_limiter.try_acquire()
             if lease is None:
@@ -404,6 +405,7 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(runtime.close)
         if STATE.japanese_runtime is not None:
             await asyncio.to_thread(STATE.japanese_runtime.close)
+        await asyncio.to_thread(STATE.translator.close)
 
 
 app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan)
@@ -447,6 +449,11 @@ class SpeechRequest(BaseModel):
     voice: str | None = None
     lang: Literal["vi", "ja"] | None = None
     stream: bool = True
+
+
+class TranslateRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=3000)
+    source: Literal["auto", "vi", "ja"] = "auto"
 
 
 class RenameVoiceRequest(BaseModel):
@@ -556,6 +563,25 @@ class _PcmResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             self.session.close()
+
+
+@app.post("/api/translate")
+def translate(req: TranslateRequest):
+    text = req.text.strip()
+    if not any(char.isalnum() for char in text):
+        raise HTTPException(400, "Văn bản không có nội dung để dịch.")
+    if req.source == "ja" or (req.source == "auto" and japanese_input(text)):
+        return {"text": text, "translated": False}
+    try:
+        result = STATE.translator.translate(text)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        log.exception("Vietnamese to Japanese translation failed")
+        raise HTTPException(
+            503, "Chưa dịch được sang tiếng Nhật. Kiểm tra kết nối nếu tải model lần đầu rồi thử lại."
+        ) from exc
+    return {"text": result, "translated": True}
 
 
 @app.post("/api/speech")
