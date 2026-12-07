@@ -40,11 +40,7 @@ function renderVoices() {
   if (options.some(({ id }) => id === selected)) select.value = selected;
   select.disabled = !options.length;
 
-  $('text').placeholder = language === 'ja'
-    ? 'Nhập tiếng Việt để dịch sang tiếng Nhật, hoặc nhập trực tiếp tiếng Nhật…'
-    : 'Nhập văn bản cần đọc…';
-  $('go').textContent = language === 'ja' ? 'Dịch và đọc' : 'Đọc văn bản';
-  if (language !== 'ja') clearTranslation();
+  $('text').placeholder = language === 'ja' ? 'Nhập văn bản tiếng Nhật…' : 'Nhập văn bản cần đọc…';
   const note = $('languageNote');
   note.hidden = language !== 'ja' || !modelReady || Boolean(options.length);
   note.textContent = note.hidden ? '' :
@@ -133,37 +129,17 @@ async function poll() {
   }
 }
 
-function clearTranslation() {
-  $('translatedText').textContent = '';
-  $('translationResult').hidden = true;
+function canReadText(text, voice) {
+  if (!voice.startsWith('ja:') || /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text)) {
+    return true;
+  }
+  $('err').textContent = 'Hãy nhập văn bản bằng tiếng Nhật để dùng giọng Alpha hoặc Kumo.';
+  return false;
 }
 
-async function prepareSpeechText(text, voice, signal) {
-  clearTranslation();
-  if (!voice.startsWith('ja:')) return text;
-
-  $('hint').textContent = 'Đang chuẩn bị bản tiếng Nhật… Lần đầu có thể cần tải model dịch.';
-  const response = await fetch('/api/translate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text }),
-    signal,
-  });
-  const result = await response.json();
-  if (!response.ok) {
-    throw new Error(typeof result.detail === 'string' ? result.detail : 'Không thể dịch văn bản.');
-  }
-  if (result.translated && $('language').value === 'ja' && $('text').value.trim() === text) {
-    $('translatedText').textContent = result.text;
-    $('translationResult').hidden = false;
-  }
-  $('hint').textContent = 'Đang tạo giọng tiếng Nhật…';
-  return result.text;
-}
-
-async function speak(text = $('text').value, voice = $('voice').value, preview = false) {
+async function speak(text = $('text').value, voice = $('voice').value) {
   text = text.trim();
-  if (!text || !voice || !modelReady || busy) return;
+  if (!text || !voice || !modelReady || busy || !canReadText(text, voice)) return;
   const cfg = settingsCtrl?.getSettings();
   if (!cfg || cfg.autoClearError) $('err').textContent = '';
   busy = true;
@@ -173,9 +149,8 @@ async function speak(text = $('text').value, voice = $('voice').value, preview =
   abort = new AbortController();
 
   try {
-    const speechText = preview ? text : await prepareSpeechText(text, voice, abort.signal);
     await streamSpeech({
-      text: speechText,
+      text,
       voice,
       signal: abort.signal,
       onFirstAudio: (ms) => { $('hint').textContent = `first audio in ${ms} ms`; },
@@ -185,7 +160,6 @@ async function speak(text = $('text').value, voice = $('voice').value, preview =
       },
     });
   } catch (e) {
-    $('hint').textContent = '';
     if (e.name !== 'AbortError') $('err').textContent = e.message;
   } finally {
     abort = null;
@@ -199,7 +173,7 @@ async function speak(text = $('text').value, voice = $('voice').value, preview =
 async function saveWav() {
   const text = $('text').value.trim();
   const voice = $('voice').value;
-  if (!text || !voice || !modelReady || busy) return;
+  if (!text || !voice || !modelReady || busy || !canReadText(text, voice)) return;
   const fname = cleanWavName($('fname').value);
   $('fname').value = fname;
   const cfg = settingsCtrl?.getSettings();
@@ -217,13 +191,9 @@ async function saveWav() {
     }
   }
 
-  if (busy) return;
-  busy = true;
-  updateSpeechControls();
   $('meta').textContent = 'rendering…';
   try {
-    const speechText = await prepareSpeechText(text, voice);
-    const res = await requestSpeech({ text: speechText, voice, stream: false });
+    const res = await requestSpeech({ text, voice, stream: false });
     const blob = await res.blob();
     if (handle) {
       const w = await handle.createWritable();
@@ -241,10 +211,6 @@ async function saveWav() {
     $('meta').textContent = `saved ${fname}`;
   } catch (e) {
     $('err').textContent = e.message;
-  } finally {
-    busy = false;
-    updateSpeechControls();
-    $('hint').textContent = '';
   }
 }
 
@@ -283,7 +249,7 @@ voiceLibCtrl = initVoiceLibrary({
   onPreviewVoice: (voiceId, sampleText) => {
     if (!selectVoice(voiceId)) return;
     switchTab('tts');
-    speak($('language').value === 'ja' ? previewSamples.ja : sampleText, voiceId, true);
+    speak($('language').value === 'ja' ? previewSamples.ja : sampleText, voiceId);
   },
 });
 
@@ -321,8 +287,7 @@ $('voice').addEventListener('change', () => {
   updateSpeechControls();
 });
 $('go').onclick = () => speak();
-$('text').addEventListener('input', clearTranslation);
-$('previewVoice').onclick = () => speak(previewSamples[$('language').value], $('voice').value, true);
+$('previewVoice').onclick = () => speak(previewSamples[$('language').value], $('voice').value);
 $('fname').value = defaultWavName();
 $('stop').onclick = () => {
   abort?.abort();
