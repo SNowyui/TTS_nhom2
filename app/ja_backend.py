@@ -42,3 +42,12 @@ class JapaneseRuntime:
             )
 
         return np.asarray(audio, dtype=np.float32)
+
+    def iter_audio(self, text: str, voice: str = "ja:jf_alpha"):
+        import re
+
+        for part in re.split(r"(?<=[\u3002\uff01\uff1f!?])|\n+", text):
+            part = part.strip()
+            if part:
+                yield self.synth(part, voice)
+

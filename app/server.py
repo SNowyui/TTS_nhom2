@@ -293,6 +293,7 @@ def _load(prefer: str, model_dir: Path | None, stop: threading.Event | None = No
             model_dir = ensure_models(DATA / "models" / "bundle", backend.precision, _set_download)
 
         runtime = Runtime(backend, model_dir)
+        runtime.ja_model_dir = DATA / "models" / "ja"
         with STATE.lock:
             if stop is not None and stop.is_set():
                 return
@@ -524,7 +525,7 @@ def speech(req: SpeechRequest):
         if voice != "ja:jf_alpha":
             raise HTTPException(400, "Unsupported Japanese voice")
         if req.stream:
-            raise HTTPException(422, "Japanese WAV export requires stream=false")
+             return _PcmResponse(rt.open_stream(text, voice))
         audio = rt.synth_japanese(text, voice, DATA / "models" / "ja")
     elif req.stream:
         return _PcmResponse(rt.open_stream(text, voice))

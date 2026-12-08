@@ -195,6 +195,7 @@ class Runtime:
         self.error: Optional[str] = None
         self.voice_library_error: str | None = None
         self._cpu_lock = threading.Lock()
+        self.ja_model_dir: Path | None = None
         self._voice_lock = threading.Lock()
         self._custom_voices: dict[str, dict] = {}
 
@@ -281,7 +282,8 @@ class Runtime:
 
     def iter_audio(self, text: str, voice: str | dict, cancel: threading.Event):
         """Iterate in a worker. The iterator must be closed in that same worker."""
-        guard = self._guard()
+        is_japanese = voice == "ja:jf_alpha"
+        guard = self._cpu_lock if is_japanese else self._guard()
         with ExitStack() as stack:
             if guard is self._cpu_lock:
                 while not cancel.is_set():
@@ -295,7 +297,16 @@ class Runtime:
 
             if cancel.is_set():
                 return
-            chunks = iter(self.tts.infer_stream(text, voice=voice))
+            if is_japanese:
+                from .ja_backend import JapaneseRuntime
+
+                if self.ja_model_dir is None:
+                    raise RuntimeError("Japanese model directory is not configured")
+                if getattr(self, "_ja_runtime", None) is None:
+                    self._ja_runtime = JapaneseRuntime(self.ja_model_dir)
+                chunks = iter(self._ja_runtime.iter_audio(text, voice))
+            else:
+                chunks = iter(self.tts.infer_stream(text, voice=voice))
             if close := getattr(chunks, "close", None):
                 stack.callback(close)
             while not cancel.is_set():

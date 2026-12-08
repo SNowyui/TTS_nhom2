@@ -6,7 +6,7 @@ let nextTime = 0;
 
 export function stopPlayback() {
   sources.forEach((s) => {
-    try { s.stop(); } catch {}
+    try { s.stop(); } catch { }
   });
   sources = [];
   nextTime = 0;
@@ -19,32 +19,6 @@ export async function streamSpeech({ text, voice, signal, onFirstAudio, onProgre
   let first = 0;
   let samples = 0;
   let carry = new Uint8Array(0);
-
-  if (voice?.startsWith('ja:')) {
-    const response = await requestSpeech({ text, voice, stream: false, signal });
-    const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
-    if (signal?.aborted) return;
-
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(ctx.destination);
-    sources.push(source);
-
-    const ended = new Promise((resolve) => {
-      source.onended = resolve;
-    });
-
-    try {
-      source.start();
-      onFirstAudio?.(Math.round(performance.now() - t0));
-      onProgress?.(buffer.length);
-      await ended;
-    } finally {
-      source.disconnect();
-      sources = sources.filter((item) => item !== source);
-    }
-    return;
-  }
 
   const res = await requestSpeech({ text, voice, stream: true, signal });
   const reader = res.body.getReader();
