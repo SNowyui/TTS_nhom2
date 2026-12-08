@@ -1,0 +1,40 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    libgomp1 \
+    libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install core dependencies
+COPY requirements.txt .
+
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
+
+# Install PyTorch with CUDA 12.8
+RUN pip install --no-cache-dir \
+    torch==2.8.0 \
+    torchaudio==2.8.0 \
+    --index-url https://download.pytorch.org/whl/cu128
+
+# Install Transformers
+RUN pip install --no-cache-dir transformers==4.57.6
+
+# Copy application source code
+COPY . .
+
+# Environment configuration
+ENV VIENEU_MODE=server
+ENV VIENEU_BACKEND_MODE=gpu
+ENV VIENEU_DATA_DIR=/app/data
+ENV HF_HOME=/models/huggingface
+ENV PYTHONUNBUFFERED=1
+
+RUN mkdir -p /app/data /models/huggingface
+
+EXPOSE 8765
+
+CMD ["python", "run.py", "--host", "0.0.0.0", "--port", "8765", "--no-browser", "--backend", "gpu"]
