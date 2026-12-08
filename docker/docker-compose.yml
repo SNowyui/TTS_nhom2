@@ -13,7 +13,7 @@ services:
     ports:
       - "${PORT:-8765}:8765"
     volumes:
-      - ./data:/app/data
+      - ../data:/app/data
       - vieneu-models:/models/huggingface
     restart: unless-stopped
 
