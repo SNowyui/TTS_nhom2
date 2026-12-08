@@ -1,18 +1,14 @@
 /**
- * Tests for the WAV file-name helpers, extracted from index.html so the test
- * cannot drift from the shipped code.
+ * Tests for the WAV file-name helpers used by the modular TTS interface.
  *
  *   node tests/test_wav_name.mjs
  */
 import { readFileSync } from 'node:fs';
 
-const html = readFileSync(new URL('../app/static/index.html', import.meta.url), 'utf8');
-const start = html.indexOf('// <filename-utils>');
-const end = html.indexOf('// </filename-utils>');
-if (start < 0 || end < 0) throw new Error('filename-utils markers not found in index.html');
-
-const code = html.slice(start, end);
-const { defaultWavName, cleanWavName } = new Function(`${code}; return { defaultWavName, cleanWavName };`)();
+const code = readFileSync(new URL('../app/static/js/filename.js', import.meta.url), 'utf8');
+const { defaultWavName, cleanWavName } = await import(
+  `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
+);
 
 const cases = [];
 const check = (label, got, want) => {
