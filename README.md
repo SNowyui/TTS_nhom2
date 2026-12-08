@@ -88,7 +88,7 @@ Opens `http://127.0.0.1:8765` (`--port`, `--host`, `--no-browser` available).
 | [VOICEVOX Core](https://github.com/VOICEVOX/voicevox_core) | ONNX Runtime qua C API hoặc Python, hỗ trợ CPU và GPU. | Có nhiều giọng nhân vật tiếng Nhật, phù hợp khi cần thêm lựa chọn giọng. Kiểm tra điều khoản của từng giọng trước khi sử dụng. |
 | [Style-Bert VITS2](https://github.com/litagin02/Style-Bert-VITS2) | PyTorch. GPU phù hợp cho huấn luyện và tinh chỉnh mô hình. | Phù hợp khi cần điều khiển biểu cảm hoặc tinh chỉnh giọng. Cân nhắc cho nhánh Server GPU khi có nhu cầu. |
 
-### Chạy Kokoro trong dự án
+## 3.2. Chạy Kokoro-82M trong dự án
 
 Japanese speech uses Kokoro ONNX on CPU and Misaki's Japanese G2P. Run these
 commands with the same Python environment you use to start the app:
@@ -103,9 +103,17 @@ Use the commands above when updating an existing source installation.
 On Windows, run from source to use this setup. Close any running copy of the
 earlier Windows app before starting the source app on the same port.
 
-The first Japanese request downloads the versioned ONNX model and voice pack
-into `DATA/models/ja` (about 354 MB total). The downloads are SHA-256 checked,
-and later launches reuse the local model files.
+1. Cài `requirements.txt` để có Kokoro ONNX, Misaki và từ điển UniDic Lite.
+   Yêu cầu tiếng Nhật đầu tiên tải `kokoro-v1.0.onnx` và `voices-v1.0.bin`
+   (tổng khoảng 354 MB) vào `DATA/models/ja/`, kiểm tra SHA-256 rồi dùng lại
+   các tệp đã tải.
+2. `JapaneseRuntime` trong `app/japanese.py` nạp Kokoro theo nhu cầu và dùng
+   chung khóa CPU của VieNeu để hai engine không suy luận đồng thời trong cùng
+   tiến trình. Tải tệp model diễn ra ngoài khóa. Âm thanh Kokoro được lấy mẫu
+   lại từ 24 kHz lên 48 kHz, mono PCM 16-bit.
+3. `GET /api/voices` trả trường `lang` cho cả giọng Việt (`vi`) và Nhật (`ja`).
+   `POST /api/speech` chọn Kokoro khi ID giọng bắt đầu bằng `ja:` hoặc yêu cầu
+   có `lang: "ja"`.
 
 In the **TTS** tab, set **Ngôn ngữ** to **Tiếng Nhật (日本語)**, choose
 **Alpha** or **Kumo** under **Giọng đọc**, and press **Nghe giọng mẫu** to hear
