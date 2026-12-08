@@ -396,7 +396,7 @@ class SpeechRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
     voice: str | None = None
     stream: bool = True
-
+    lang: str | None = Field(default=None, pattern=r"^(vi|ja)$")
 
 class RenameVoiceRequest(BaseModel):
     name: str
@@ -513,8 +513,13 @@ def speech(req: SpeechRequest):
     text = req.text.strip()
     if not text:
         raise HTTPException(400, "empty text")
-
-    voice = req.voice if req.voice is not None else _preferred_voice(rt)
+    if req.voice is None:
+        voice = "ja:jf_alpha" if req.lang == "ja" else _preferred_voice(rt)
+    else:
+        voice = req.voice
+        voice_lang = "ja" if voice.startswith("ja:") else "vi"
+        if req.lang is not None and req.lang != voice_lang:
+            raise HTTPException(422, "Selected voice does not match lang")
     if voice.startswith("ja:"):
         if voice != "ja:jf_alpha":
             raise HTTPException(400, "Unsupported Japanese voice")
