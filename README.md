@@ -61,6 +61,10 @@ second `[cuda]` build (torch + CUDA ≈ +3 GB).
 # CPU (no torch needed)
 .venv\Scripts\python.exe run.py
 
+# Keep the model loaded in the background between browser sessions
+.venv\Scripts\python.exe run.py --background
+.venv\Scripts\python.exe run.py --stop
+
 # Force CPU, fully offline from a local weights bundle
 .venv\Scripts\python.exe run.py --backend cpu --model-dir models\bundle
 
@@ -70,6 +74,10 @@ pip install "transformers==4.57.6"
 python run.py --backend gpu
 ```
 
+The normal command runs in the foreground and stops with **Ctrl+C**. Use
+`--background` to keep the model loaded after closing the browser; `--stop`
+gracefully shuts it down. Background logs are written to `data/server.log`
+(or `%LOCALAPPDATA%\VieNeuTTS\server.log` in the packaged app).
 Opens `http://127.0.0.1:8765` (`--port`, `--host`, `--no-browser` available).
 
 ## Backend selection

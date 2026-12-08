@@ -1,86 +1,164 @@
-const STORAGE_KEY = 'vieneu_tts_settings_v1';
+import {
+  fetchServerSettings,
+  shutdownDesktopApp,
+  updateServerSettings,
+} from './api.js';
 
-const DEFAULT_SETTINGS = Object.freeze({
-  useSaveFilePicker: true,
+const STORAGE_KEY = 'vieneu.settings.v1';
+
+const DEFAULTS = {
+  useSavePicker: true,
   autoClearError: true,
   rememberTab: false,
-});
+};
 
 export function loadSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (!raw) return { ...DEFAULTS };
+    return { ...DEFAULTS, ...JSON.parse(raw) };
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULTS };
   }
 }
 
 export function saveSettings(next) {
-  const merged = { ...DEFAULT_SETTINGS, ...next };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-  return merged;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    /* ignore storage errors */
+  }
 }
 
-export function initSettings({ fetchStatus } = {}) {
-  const pickerEl = document.getElementById('settingSavePicker');
+export function initSettings({ onChange, onOpenApiKeyModal, onServerSettingsLoaded }) {
+  const savePickerEl = document.getElementById('settingSavePicker');
   const autoClearEl = document.getElementById('settingAutoClearErr');
   const rememberTabEl = document.getElementById('settingRememberTab');
-  const resetBtn = document.getElementById('resetSettingsBtn');
-  const msgEl = document.getElementById('settingsMsg');
-  const runtimeEl = document.getElementById('runtimeInfo');
+  const resetBtn = document.getElementById('settingsResetBtn');
 
-  let current = loadSettings();
+  const defaultVoiceEl = document.getElementById('settingDefaultVoice');
+  const precisionEl = document.getElementById('settingPrecision');
+  const saveServerBtn = document.getElementById('settingSaveServerBtn');
+  const apiKeyBtn = document.getElementById('settingApiKeyBtn');
+  const saveStatusEl = document.getElementById('settingsSaveStatus');
 
-  function syncInputs() {
-    if (pickerEl) pickerEl.checked = Boolean(current.useSaveFilePicker);
-    if (autoClearEl) autoClearEl.checked = Boolean(current.autoClearError);
-    if (rememberTabEl) rememberTabEl.checked = Boolean(current.rememberTab);
+  const desktopCard = document.getElementById('desktopControlCard');
+  const shutdownBtn = document.getElementById('shutdownAppBtn');
+
+  let state = loadSettings();
+  let serverSettings = { default_voice: 'Minh Quân', precision: 'int8' };
+
+  function syncLocalUi() {
+    savePickerEl.checked = state.useSavePicker;
+    autoClearEl.checked = state.autoClearError;
+    rememberTabEl.checked = state.rememberTab;
   }
 
-  function flashMessage(text) {
-    if (!msgEl) return;
-    msgEl.textContent = text;
-    window.clearTimeout(flashMessage._timer);
-    flashMessage._timer = window.setTimeout(() => {
-      if (msgEl.textContent === text) msgEl.textContent = '';
-    }, 2000);
+  function updateLocal(patch) {
+    state = { ...state, ...patch };
+    saveSettings(state);
+    syncLocalUi();
+    if (onChange) onChange(state);
   }
 
-  function persistFromInputs() {
-    current = saveSettings({
-      useSaveFilePicker: Boolean(pickerEl?.checked),
-      autoClearError: Boolean(autoClearEl?.checked),
-      rememberTab: Boolean(rememberTabEl?.checked),
-    });
-    flashMessage('Đã lưu cài đặt.');
+  function populateDefaultVoices(voices) {
+    if (!defaultVoiceEl) return;
+    defaultVoiceEl.innerHTML = '';
+    if (!voices || !voices.length) {
+      const opt = document.createElement('option');
+      opt.textContent = serverSettings.default_voice || 'Minh Quân';
+      opt.value = serverSettings.default_voice || 'Minh Quân';
+      defaultVoiceEl.appendChild(opt);
+      defaultVoiceEl.disabled = true;
+      return;
+    }
+    for (const v of voices) {
+      const opt = document.createElement('option');
+      opt.value = v.id;
+      opt.textContent = v.name || v.id;
+      defaultVoiceEl.appendChild(opt);
+    }
+    const chosen = voices.some((v) => v.id === serverSettings.default_voice)
+      ? serverSettings.default_voice
+      : voices[0].id;
+    defaultVoiceEl.value = chosen;
+    defaultVoiceEl.disabled = false;
   }
 
-  async function refreshRuntimeInfo() {
-    if (!runtimeEl || typeof fetchStatus !== 'function') return;
+  async function loadFromServer() {
     try {
-      const status = await fetchStatus();
-      runtimeEl.textContent = JSON.stringify(status, null, 2);
+      const data = await fetchServerSettings();
+      serverSettings = {
+        default_voice: data.default_voice || 'Minh Quân',
+        precision: data.precision === 'fp32' ? 'fp32' : 'int8',
+      };
+      if (precisionEl) precisionEl.value = serverSettings.precision;
+      if (defaultVoiceEl && !defaultVoiceEl.disabled) {
+        defaultVoiceEl.value = serverSettings.default_voice;
+      }
+      if (onServerSettingsLoaded) onServerSettingsLoaded(serverSettings);
     } catch (err) {
-      runtimeEl.textContent = `Không lấy được trạng thái: ${err.message || err}`;
+      if (saveStatusEl) saveStatusEl.textContent = err.message;
     }
   }
 
-  pickerEl?.addEventListener('change', persistFromInputs);
-  autoClearEl?.addEventListener('change', persistFromInputs);
-  rememberTabEl?.addEventListener('change', persistFromInputs);
-
-  resetBtn?.addEventListener('click', () => {
-    current = saveSettings(DEFAULT_SETTINGS);
-    syncInputs();
-    flashMessage('Đã khôi phục mặc định.');
+  saveServerBtn?.addEventListener('click', async () => {
+    saveServerBtn.disabled = true;
+    saveStatusEl.textContent = 'Đang lưu cấu hình…';
+    try {
+      const next = await updateServerSettings({
+        default_voice: defaultVoiceEl.value || serverSettings.default_voice,
+        precision: precisionEl.value || 'int8',
+      });
+      serverSettings = next;
+      saveStatusEl.textContent = 'Đã lưu cấu hình thành công.';
+      if (onServerSettingsLoaded) onServerSettingsLoaded(serverSettings);
+    } catch (err) {
+      saveStatusEl.textContent = err.message;
+    } finally {
+      saveServerBtn.disabled = false;
+    }
   });
 
-  syncInputs();
-  refreshRuntimeInfo();
+  apiKeyBtn?.addEventListener('click', () => {
+    if (onOpenApiKeyModal) onOpenApiKeyModal();
+  });
+
+  shutdownBtn?.addEventListener('click', async () => {
+    if (!window.confirm('Bạn có chắc muốn tắt ứng dụng VieNeu-TTS không?')) return;
+    shutdownBtn.disabled = true;
+    shutdownBtn.textContent = 'Đang tắt ứng dụng…';
+    try {
+      await shutdownDesktopApp();
+      document.getElementById('statusText').textContent = 'Ứng dụng đã tắt.';
+    } catch (err) {
+      alert(err.message);
+      shutdownBtn.disabled = false;
+      shutdownBtn.textContent = 'Tắt ứng dụng';
+    }
+  });
+
+  savePickerEl.addEventListener('change', () => updateLocal({ useSavePicker: savePickerEl.checked }));
+  autoClearEl.addEventListener('change', () => updateLocal({ autoClearError: autoClearEl.checked }));
+  rememberTabEl.addEventListener('change', () => updateLocal({ rememberTab: rememberTabEl.checked }));
+
+  resetBtn.addEventListener('click', () => {
+    state = { ...DEFAULTS };
+    saveSettings(state);
+    syncLocalUi();
+    if (onChange) onChange(state);
+  });
+
+  syncLocalUi();
+  loadFromServer();
 
   return {
-    getSettings: () => ({ ...current }),
-    refreshRuntimeInfo,
+    get: () => state,
+    getServerSettings: () => serverSettings,
+    populateDefaultVoices,
+    reloadServerSettings: loadFromServer,
+    setDesktopMode: (isDesktop) => {
+      if (desktopCard) desktopCard.hidden = !isDesktop;
+    },
   };
 }

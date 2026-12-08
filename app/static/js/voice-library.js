@@ -72,14 +72,14 @@ export function initVoiceLibrary({
         const previewBtn = document.createElement('button');
         previewBtn.type = 'button';
         previewBtn.className = 'ghost';
-        previewBtn.textContent = 'Preview';
+        previewBtn.textContent = 'Nghe thử';
         previewBtn.addEventListener('click', () => onPreviewVoice(v.id, PREVIEW_SAMPLE));
         actions.appendChild(previewBtn);
       }
 
       const selectBtn = document.createElement('button');
       selectBtn.type = 'button';
-      selectBtn.textContent = 'Use in TTS';
+      selectBtn.textContent = 'Dùng giọng này';
       selectBtn.addEventListener('click', () => {
         if (typeof onSelectVoice === 'function') onSelectVoice(v.id);
       });
@@ -88,6 +88,12 @@ export function initVoiceLibrary({
       item.append(info, actions);
       listEl.appendChild(item);
     }
+  }
+
+  function setVoices(nextVoices) {
+    const rawList = Array.isArray(nextVoices) ? nextVoices : (nextVoices?.voices || []);
+    voices = rawList.map(normalizeVoice);
+    render();
   }
 
   async function refresh() {
@@ -130,5 +136,5 @@ export function initVoiceLibrary({
     }
   });
 
-  return { refresh };
+  return { refresh, render, setVoices };
 }
