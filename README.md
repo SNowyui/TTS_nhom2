@@ -109,7 +109,7 @@ and later launches reuse the local model files.
 
 In the **TTS** tab, set **Ngôn ngữ** to **Tiếng Nhật (日本語)**, choose
 **Alpha** or **Kumo** under **Giọng đọc**, and press **Nghe giọng mẫu** to hear
-a sample. To read your own Japanese text, enter it and press **Đọc văn bản**.
+a sample. To read your own Japanese text, enter it and press **Đọc ngay**.
 The endpoint also accepts
 `{"text":"こんにちは。","lang":"ja","stream":true}`; callers may pass
 `voice:"ja:jf_alpha"` or `voice:"ja:jm_kumo"`. Output keeps the app's existing
