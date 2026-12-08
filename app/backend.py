@@ -261,6 +261,14 @@ class Runtime:
     def _guard(self):
         return nullcontext() if self.backend.device == "cuda" else self._cpu_lock
 
+    def synth_japanese(self, text: str, voice: str, model_dir: Path):
+        from .ja_backend import JapaneseRuntime
+
+        with self._cpu_lock:
+            if getattr(self, "_ja_runtime", None) is None:
+                self._ja_runtime = JapaneseRuntime(model_dir)
+            return self._ja_runtime.synth(text, voice)
+
     def open_stream(self, text: str, voice: str, **kwargs) -> "Stream":
         """Start synthesis on its own thread; read chunks with `Stream.take`."""
         return Stream(self, text, self._custom_voices.get(voice, voice), **kwargs)

@@ -508,10 +508,16 @@ def speech(req: SpeechRequest):
         raise HTTPException(400, "empty text")
 
     voice = req.voice if req.voice is not None else _preferred_voice(rt)
-    if req.stream:
+    if voice.startswith("ja:"):
+        if voice != "ja:jf_alpha":
+            raise HTTPException(400, "Unsupported Japanese voice")
+        if req.stream:
+            raise HTTPException(422, "Japanese WAV export requires stream=false")
+        audio = rt.synth_japanese(text, voice, DATA / "models" / "ja")
+    elif req.stream:
         return _PcmResponse(rt.open_stream(text, voice))
-
-    audio = rt.synth(text, voice)
+    else:
+        audio = rt.synth(text, voice)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
