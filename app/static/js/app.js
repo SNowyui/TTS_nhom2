@@ -244,4 +244,29 @@ $('stop').onclick = () => {
 $('save').onclick = saveWav;
 $('cloneBtn').onclick = clone;
 poll();
-$('tts-language').addEventListener('change', renderVoiceOptions);
+const ttsSamples = {
+  vi: 'Xin ch\u00e0o c\u00e1c b\u1ea1n. H\u00f4m nay tr\u1eddi \u0111\u1eb9p qu\u00e1.',
+  ja: '\u3053\u3093\u306b\u3061\u306f\u3002\u4eca\u65e5\u306f\u3044\u3044\u5929\u6c17\u3067\u3059\u306d\u3002',
+};
+
+function writeTtsSample() {
+  const input = $('text');
+  input.value = ttsSamples[$('tts-language').value] || ttsSamples.vi;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+$('tts-language').addEventListener('change', () => {
+  renderVoiceOptions();
+  const input = $('text');
+  const samples = ['', input.defaultValue.trim(), ...Object.values(ttsSamples)];
+  if (samples.includes(input.value.trim())) writeTtsSample();
+});
+
+$('insert-sample').addEventListener('click', () => {
+  const input = $('text');
+  if (input.value.trim() && input.value !== ttsSamples[$('tts-language').value]) {
+    if (!window.confirm('Thay n\u1ed9i dung hi\u1ec7n t\u1ea1i b\u1eb1ng c\u00e2u m\u1eabu?')) return;
+  }
+  writeTtsSample();
+  input.focus();
+});
