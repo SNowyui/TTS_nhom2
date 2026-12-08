@@ -67,3 +67,17 @@ textarea:focus {
 select {
   min-width: 210px;
 }
+
+/* Ẩn thanh tiến trình tải mô hình khi không ở trạng thái đang tải */
+.progress-wrap:not(.active):not(.visible) {
+  display: none;
+}
+
+/* Chỉ hiển thị nội dung của tab đang được chọn */
+.tabpanel:not(.active) {
+  display: none;
+}
+
+.tabpanel.active {
+  display: block;
+}

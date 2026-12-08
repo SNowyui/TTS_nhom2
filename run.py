@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import uvicorn
 
@@ -49,13 +51,80 @@ def bundled_model_dir(root: Path | None = None) -> Path | None:
     return candidate if bundle_ready(candidate, _precision()) else None
 
 
-def already_running(host: str, port: int) -> bool:
+def already_running(host: str, port: int, timeout: float = 1.5) -> bool:
     """True when *our* app (not some other program) answers on the port."""
     try:
-        with urlopen(f"http://{host}:{port}/api/health", timeout=1.5) as response:
+        with urlopen(f"http://{host}:{port}/api/health", timeout=timeout) as response:
             return response.status == 200
     except (URLError, OSError):
         return False
+
+
+def start_background(host: str, port: int, data_dir: Path) -> None:
+    command = [sys.executable]
+    if not FROZEN:
+        command.append(str(Path(__file__).resolve()))
+    command.extend(arg for arg in sys.argv[1:] if arg != "--background")
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    log_path = data_dir / "server.log"
+    options = {
+        "cwd": str(Path(__file__).resolve().parent),
+        "stdin": subprocess.DEVNULL,
+        "stdout": None,
+        "stderr": None,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        options["creationflags"] = (
+            subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        options["start_new_session"] = True
+
+    with log_path.open("ab") as log:
+        options["stdout"] = log
+        options["stderr"] = subprocess.STDOUT
+        process = subprocess.Popen(command, **options)
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if already_running(host, port, timeout=0.25):
+            print(f"[vieneu] running in background at http://{host}:{port}")
+            print(f"[vieneu] log: {log_path}")
+            return
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"Background server exited during startup. Check {log_path}"
+            )
+        time.sleep(0.25)
+
+    print(f"[vieneu] background server started (PID {process.pid})")
+    print(f"[vieneu] startup is still in progress; log: {log_path}")
+
+
+def stop_background(host: str, port: int) -> None:
+    url = f"http://{host}:{port}"
+    if not already_running(host, port):
+        print(f"[vieneu] no server is running at {url}")
+        return
+
+    request = Request(f"{url}/api/shutdown", data=b"", method="POST")
+    try:
+        with urlopen(request, timeout=3) as response:
+            if response.status != 202:
+                raise RuntimeError(
+                    f"Unexpected shutdown response: HTTP {response.status}"
+                )
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"Could not stop the server (HTTP {exc.code}): {detail}"
+        ) from exc
+    except URLError as exc:
+        raise RuntimeError(f"Could not contact the server at {url}: {exc}") from exc
+
+    print(f"[vieneu] shutdown requested for {url}")
 
 
 def main() -> None:
@@ -66,7 +135,16 @@ def main() -> None:
     p.add_argument("--port", type=int, default=int(os.environ.get("VIENEU_APP_PORT", "8765")))
     p.add_argument("--model-dir", default=os.environ.get("VIENEU_MODEL_DIR") or None)
     p.add_argument("--no-browser", action="store_true")
+    lifecycle = p.add_mutually_exclusive_group()
+    lifecycle.add_argument("--background", action="store_true",
+                           help="run the server in the background")
+    lifecycle.add_argument("--stop", action="store_true",
+                           help="stop a background server")
     args = p.parse_args()
+
+    if args.stop:
+        stop_background(args.host, args.port)
+        return
 
     from app.server import DATA, MODE, app
 
@@ -77,6 +155,10 @@ def main() -> None:
         print(f"[vieneu] already running at {url}")
         if open_browser:
             webbrowser.open(url)
+        return
+
+    if args.background:
+        start_background(args.host, args.port, DATA)
         return
 
     os.environ.setdefault("VIENEU_PRECISION", read_settings(DATA).precision)
