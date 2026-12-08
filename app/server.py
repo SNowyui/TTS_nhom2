@@ -302,7 +302,7 @@ def _set_japanese_download(done: int, total: int) -> None:
     STATE.japanese["download"] = {"done": done, "total": total}
 
 
-def _japanese_runtime() -> JapaneseRuntime:
+def _japanese_runtime(vietnamese_runtime: Runtime) -> JapaneseRuntime:
     """Load Kokoro on the first Japanese request, without delaying Vietnamese startup."""
     with STATE.japanese_lock:
         if STATE.japanese["state"] == "disabled":
@@ -310,7 +310,11 @@ def _japanese_runtime() -> JapaneseRuntime:
         if STATE.japanese_runtime is not None:
             return STATE.japanese_runtime
         STATE.japanese = {"state": "loading", "error": None, "download": {"done": 0, "total": 0}}
-        runtime = JapaneseRuntime(DATA / "models" / "ja", progress=_set_japanese_download)
+        runtime = JapaneseRuntime(
+            DATA / "models" / "ja",
+            cpu_lock=vietnamese_runtime.cpu_lock,
+            progress=_set_japanese_download,
+        )
         try:
             runtime.load()
         except Exception as exc:
@@ -508,7 +512,7 @@ def status():
 
 @app.get("/api/voices")
 def voices():
-    voices = _ready().voices()
+    voices = [dict(voice, lang="vi") for voice in _ready().voices()]
     if STATE.japanese["state"] != "disabled":
         voices += [voice.copy() for voice in JAPANESE_VOICES]
     return {"voices": voices}
@@ -575,7 +579,7 @@ def speech(req: SpeechRequest):
         if not any(character.isalnum() for character in text):
             raise HTTPException(400, "text has no pronounceable Japanese content")
         try:
-            audio = _japanese_runtime().synth(text, reference)
+            audio = _japanese_runtime(rt).synth(text, reference)
         except JapaneseTextError as exc:
             raise HTTPException(400, str(exc)) from exc
         if req.stream:
@@ -659,7 +663,7 @@ def create_batch(
         raise HTTPException(400, "unknown voice")
     document = _document(file, text)
     if japanese:
-        runtime = _japanese_runtime()
+        runtime = _japanese_runtime(runtime)
     try:
         return _batch_manager().start(runtime, document, reference, output)
     except ValueError as exc:
