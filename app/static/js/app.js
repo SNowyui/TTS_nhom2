@@ -18,9 +18,29 @@ function setPill(state, text) {
   $('pillText').textContent = text;
 }
 
+let availableVoices = [];
+
+function renderVoiceOptions() {
+  const language = $('tts-language').value;
+  const select = $('voice');
+  const previous = select.value;
+  const filtered = availableVoices.filter((v) => (v.lang || 'vi') === language);
+  select.replaceChildren(...filtered.map((v) => new Option(v.label, v.id)));
+  if (filtered.some((v) => v.id === previous)) select.value = previous;
+}
+
+function selectTtsVoice(id) {
+  const voice = availableVoices.find((v) => v.id === id);
+  if (!voice) return;
+  $('tts-language').value = voice.lang || 'vi';
+  renderVoiceOptions();
+  $('voice').value = id;
+}
+
 async function loadVoices() {
   const { voices } = await fetchVoices();
-  $('voice').innerHTML = voices.map((v) => `<option value="${v.id}">${v.label}</option>`).join('');
+  availableVoices = voices;
+  renderVoiceOptions();
   return voices;
 }
 
@@ -151,7 +171,7 @@ async function clone() {
     await cloneVoice(name, file);
     await loadVoices();
     await voiceLibCtrl?.refresh();
-    $('voice').value = name;
+    selectTtsVoice(name);
     $('cloneMsg').textContent = 'added';
   } catch (e) {
     $('cloneMsg').textContent = e.message;
@@ -169,15 +189,15 @@ voiceLibCtrl = initVoiceLibrary({
   cloneVoice: async (name, file) => {
     await cloneVoice(name, file);
     await loadVoices();
-    $('voice').value = name;
+    selectTtsVoice(name);
   },
   onSelectVoice: (voiceId) => {
-    $('voice').value = voiceId;
+    selectTtsVoice(voiceId);
     $('voice').dispatchEvent(new Event('change', { bubbles: true }));
     switchTab('tts');
   },
   onPreviewVoice: (voiceId, sampleText) => {
-    $('voice').value = voiceId;
+    selectTtsVoice(voiceId);
     if (!$('text').value.trim()) $('text').value = sampleText;
     switchTab('tts');
     speak();
@@ -224,3 +244,4 @@ $('stop').onclick = () => {
 $('save').onclick = saveWav;
 $('cloneBtn').onclick = clone;
 poll();
+$('tts-language').addEventListener('change', renderVoiceOptions);

@@ -1,154 +1,164 @@
 <!doctype html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>VieNeu TTS</title>
-<link rel="stylesheet" href="/static/css/tokens.css" />
-<link rel="stylesheet" href="/static/css/base.css" />
-<link rel="stylesheet" href="/static/css/components.css" />
-<link rel="stylesheet" href="/static/css/sections.css" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VieNeu TTS</title>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+  <link rel="stylesheet" href="/static/css/sections.css" />
 </head>
+
 <body>
-<div class="wrap">
-  <header>
-    <h1>VieNeu TTS</h1>
-    <div class="pill" id="pill"><span class="dot" id="dot"></span><span id="pillText">starting…</span></div>
-  </header>
+  <div class="wrap">
+    <header>
+      <h1>VieNeu TTS</h1>
+      <div class="pill" id="pill"><span class="dot" id="dot"></span><span id="pillText">starting…</span></div>
+    </header>
 
-  <nav class="tab-bar" role="tablist" aria-label="Main sections">
-    <button class="tab-btn" role="tab" data-tab="tts" aria-selected="true">TTS</button>
-    <button class="tab-btn" role="tab" data-tab="batch" aria-selected="false">Doc/SRT</button>
-    <button class="tab-btn" role="tab" data-tab="voices" aria-selected="false">Voice Library</button>
-    <button class="tab-btn" role="tab" data-tab="settings" aria-selected="false">Settings</button>
-  </nav>
+    <nav class="tab-bar" role="tablist" aria-label="Main sections">
+      <button class="tab-btn" role="tab" data-tab="tts" aria-selected="true">TTS</button>
+      <button class="tab-btn" role="tab" data-tab="batch" aria-selected="false">Doc/SRT</button>
+      <button class="tab-btn" role="tab" data-tab="voices" aria-selected="false">Voice Library</button>
+      <button class="tab-btn" role="tab" data-tab="settings" aria-selected="false">Settings</button>
+    </nav>
 
-  <section class="tab-panel is-active" data-tab-panel="tts">
-    <div class="card">
-      <textarea id="text" placeholder="Nhập văn bản cần đọc…">Xin chào, đây là bản thử nghiệm chuyển văn bản thành giọng nói ngay trên máy.</textarea>
-      <div class="row">
+    <section class="tab-panel is-active" data-tab-panel="tts">
+      <div class="card">
+        <textarea id="text"
+          placeholder="Nhập văn bản cần đọc…">Xin chào, đây là bản thử nghiệm chuyển văn bản thành giọng nói ngay trên máy.</textarea>
+        <div class="row">
+          <label for="tts-language">Ng&#244;n ng&#7919;</label>
+        <select id="tts-language" aria-label="Ng&#244;n ng&#7919;">
+          <option value="vi">Ti&#7871;ng Vi&#7879;t</option>
+          <option value="ja">Ti&#7871;ng Nh&#7853;t</option>
+        </select>
         <select id="voice" aria-label="Voice"></select>
-        <button id="go">Generate</button>
-        <button id="stop" class="ghost" disabled>Stop</button>
-        <span class="meta" id="meta"></span>
-      </div>
-      <div class="row">
-        <label class="hint" for="fname">File name</label>
-        <input type="text" id="fname" spellcheck="false" autocomplete="off" />
-        <button id="save" class="ghost">Save WAV</button>
-      </div>
-      <div class="bar"><i id="prog"></i></div>
-      <div class="hint" id="hint">Streams as it generates — audio starts before the sentence is finished.</div>
-      <div class="err" id="err"></div>
-
-      <details>
-        <summary>Clone a voice from a 3–8 s clip</summary>
-        <div class="clone">
-          <input type="text" id="cloneName" placeholder="Voice name" />
-          <input type="file" id="cloneFile" accept="audio/*" />
-          <button id="cloneBtn" class="ghost">Add voice</button>
-          <span class="meta" id="cloneMsg"></span>
+          <button id="go">Generate</button>
+          <button id="stop" class="ghost" disabled>Stop</button>
+          <span class="meta" id="meta"></span>
         </div>
-      </details>
-    </div>
-  </section>
+        <div class="row">
+          <label class="hint" for="fname">File name</label>
+          <input type="text" id="fname" spellcheck="false" autocomplete="off" />
+          <button id="save" class="ghost">Save WAV</button>
+        </div>
+        <div class="bar"><i id="prog"></i></div>
+        <div class="hint" id="hint">Streams as it generates — audio starts before the sentence is finished.</div>
+        <div class="err" id="err"></div>
 
-  <section class="tab-panel" data-tab-panel="batch">
-  <div class="card">
-    <h2>Doc / SRT</h2>
-    <div class="row" style="margin-bottom: 10px;">
-      <input type="file" id="batchFile" accept=".txt,.srt" />
-      <button id="batchParseBtn" class="ghost" type="button">Parse / Split</button>
-      <button id="batchStartBtn" type="button">Start Batch</button>
-      <button id="batchStopBtn" class="ghost" type="button" disabled>Stop</button>
-      <span class="meta" id="batchMeta">0 items</span>
-    </div>
-    <textarea id="batchInput" placeholder="Chọn file .txt / .srt hoặc dán nội dung văn bản / phụ đề vào đây…"></textarea>
-    <div class="err" id="batchErr"></div>
+        <details>
+          <summary>Clone a voice from a 3–8 s clip</summary>
+          <div class="clone">
+            <input type="text" id="cloneName" placeholder="Voice name" />
+            <input type="file" id="cloneFile" accept="audio/*" />
+            <button id="cloneBtn" class="ghost">Add voice</button>
+            <span class="meta" id="cloneMsg"></span>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-tab-panel="batch">
+      <div class="card">
+        <h2>Doc / SRT</h2>
+        <div class="row" style="margin-bottom: 10px;">
+          <input type="file" id="batchFile" accept=".txt,.srt" />
+          <button id="batchParseBtn" class="ghost" type="button">Parse / Split</button>
+          <button id="batchStartBtn" type="button">Start Batch</button>
+          <button id="batchStopBtn" class="ghost" type="button" disabled>Stop</button>
+          <span class="meta" id="batchMeta">0 items</span>
+        </div>
+        <textarea id="batchInput"
+          placeholder="Chọn file .txt / .srt hoặc dán nội dung văn bản / phụ đề vào đây…"></textarea>
+        <div class="err" id="batchErr"></div>
+      </div>
+
+      <div class="card" style="margin-top: 14px;">
+        <h3>Danh sách đoạn xử lý</h3>
+        <div id="batchList">
+          <span class="hint">Chưa có đoạn nào. Hãy nhập hoặc tải file rồi bấm Parse / Split.</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-tab-panel="voices">
+      <div class="card">
+        <h2>Voice Library</h2>
+        <div class="row" style="margin-bottom: 12px;">
+          <input type="text" id="voiceSearch" placeholder="Tìm theo tên hoặc mô tả giọng…" />
+          <button id="refreshVoicesBtn" class="ghost" type="button">Refresh</button>
+        </div>
+        <div id="voiceLibraryList" class="voice-grid">
+          <span class="hint">Đang tải danh sách giọng…</span>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top: 14px;">
+        <h3>Clone a voice from a 3–8 s clip</h3>
+        <div class="clone">
+          <input type="text" id="libCloneName" placeholder="Voice name" />
+          <input type="file" id="libCloneFile" accept="audio/*" />
+          <button id="libCloneBtn" class="ghost" type="button">Add voice</button>
+          <span class="meta" id="libCloneMsg"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-tab-panel="settings">
+      <div class="card">
+        <h2>Settings</h2>
+        <div class="row">
+          <label class="hint" for="settingSavePicker">Dùng hộp thoại Save File Picker (nếu trình duyệt hỗ trợ)</label>
+          <input type="checkbox" id="settingSavePicker" />
+        </div>
+        <div class="row">
+          <label class="hint" for="settingAutoClearErr">Tự xóa lỗi cũ khi bấm Generate</label>
+          <input type="checkbox" id="settingAutoClearErr" />
+        </div>
+        <div class="row">
+          <label class="hint" for="settingRememberTab">Ghi nhớ tab đang mở khi tải lại trang</label>
+          <input type="checkbox" id="settingRememberTab" />
+        </div>
+        <div class="row" style="margin-top: 10px;">
+          <button id="resetSettingsBtn" class="ghost" type="button">Reset defaults</button>
+          <span class="meta" id="settingsMsg"></span>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top: 14px;">
+        <h3>Runtime & System Info</h3>
+        <pre id="runtimeInfo" class="hint" style="white-space: pre-wrap; margin: 0;">Đang tải thông tin…</pre>
+      </div>
+    </section>
   </div>
 
-  <div class="card" style="margin-top: 14px;">
-    <h3>Danh sách đoạn xử lý</h3>
-    <div id="batchList">
-      <span class="hint">Chưa có đoạn nào. Hãy nhập hoặc tải file rồi bấm Parse / Split.</span>
-    </div>
-  </div>
-</section>
+  <script>
 
-  <section class="tab-panel" data-tab-panel="voices">
-  <div class="card">
-    <h2>Voice Library</h2>
-    <div class="row" style="margin-bottom: 12px;">
-      <input type="text" id="voiceSearch" placeholder="Tìm theo tên hoặc mô tả giọng…" />
-      <button id="refreshVoicesBtn" class="ghost" type="button">Refresh</button>
-    </div>
-    <div id="voiceLibraryList" class="voice-grid">
-      <span class="hint">Đang tải danh sách giọng…</span>
-    </div>
-  </div>
+    // <filename-utils>
+    function defaultWavName(d = new Date()) {
+      const p = (n) => String(n).padStart(2, '0');
+      return `vieneu-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`
+        + `-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.wav`;
+    }
 
-  <div class="card" style="margin-top: 14px;">
-    <h3>Clone a voice from a 3–8 s clip</h3>
-    <div class="clone">
-      <input type="text" id="libCloneName" placeholder="Voice name" />
-      <input type="file" id="libCloneFile" accept="audio/*" />
-      <button id="libCloneBtn" class="ghost" type="button">Add voice</button>
-      <span class="meta" id="libCloneMsg"></span>
-    </div>
-  </div>
-</section>
-
-<section class="tab-panel" data-tab-panel="settings">
-  <div class="card">
-    <h2>Settings</h2>
-    <div class="row">
-      <label class="hint" for="settingSavePicker">Dùng hộp thoại Save File Picker (nếu trình duyệt hỗ trợ)</label>
-      <input type="checkbox" id="settingSavePicker" />
-    </div>
-    <div class="row">
-      <label class="hint" for="settingAutoClearErr">Tự xóa lỗi cũ khi bấm Generate</label>
-      <input type="checkbox" id="settingAutoClearErr" />
-    </div>
-    <div class="row">
-      <label class="hint" for="settingRememberTab">Ghi nhớ tab đang mở khi tải lại trang</label>
-      <input type="checkbox" id="settingRememberTab" />
-    </div>
-    <div class="row" style="margin-top: 10px;">
-      <button id="resetSettingsBtn" class="ghost" type="button">Reset defaults</button>
-      <span class="meta" id="settingsMsg"></span>
-    </div>
-  </div>
-
-  <div class="card" style="margin-top: 14px;">
-    <h3>Runtime & System Info</h3>
-    <pre id="runtimeInfo" class="hint" style="white-space: pre-wrap; margin: 0;">Đang tải thông tin…</pre>
-  </div>
-</section>
-</div>
-
-<script>
-
-// <filename-utils>
-function defaultWavName(d = new Date()) {
-  const p = (n) => String(n).padStart(2, '0');
-  return `vieneu-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`
-    + `-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.wav`;
-}
-
-function cleanWavName(raw, fallback = defaultWavName()) {
-  let n = String(raw || '')
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^[.\s]+/, '')
-    .slice(0, 80)
-    .replace(/[.\s]+$/, '');
-  if (!n) n = fallback;
-  if (!/\.wav$/i.test(n)) n += '.wav';
-  return n;
-}
-// </filename-utils>
-</script>
-<script type="module" src="/static/js/app.js"></script>
+    function cleanWavName(raw, fallback = defaultWavName()) {
+      let n = String(raw || '')
+        .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/^[.\s]+/, '')
+        .slice(0, 80)
+        .replace(/[.\s]+$/, '');
+      if (!n) n = fallback;
+      if (!/\.wav$/i.test(n)) n += '.wav';
+      return n;
+    }
+    // </filename-utils>
+  </script>
+  <script type="module" src="/static/js/app.js"></script>
 </body>
+
 </html>
