@@ -456,7 +456,14 @@ def status():
 
 @app.get("/api/voices")
 def voices():
-    return {"voices": _ready().voices()}
+    voices = [{**voice, "lang": "vi"} for voice in _ready().voices()]
+    voices.append({
+        "id": "ja:jf_alpha",
+        "label": "Alpha (Tiếng Nhật)",
+        "lang": "ja",
+        "is_custom": False,
+    })
+    return {"voices": voices}
 
 
 async def _pcm_stream(session: Stream):
