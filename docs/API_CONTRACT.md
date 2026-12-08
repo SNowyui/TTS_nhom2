@@ -36,15 +36,16 @@ proxy có TLS.
 
 ## Thư viện giọng
 
-`GET /api/voices` trả một đối tượng có mảng `voices`.
+`GET /api/voices` trả một đối tượng có mảng `voices`. Trường `lang` nhận
+`vi` cho giọng Việt và `ja` cho giọng Nhật.
 
 ```json
 {
   "voices": [
-    {"id": "Mai Anh", "label": "Mai Anh", "is_custom": false},
+    {"id": "Mai Anh", "label": "Mai Anh", "is_custom": false, "lang": "vi"},
     {"id": "ja:jf_alpha", "label": "日本語 · Alpha (女性)", "is_custom": false, "lang": "ja"},
     {"id": "ja:jm_kumo", "label": "日本語 · Kumo (男性)", "is_custom": false, "lang": "ja"},
-    {"id": "Giọng của tôi", "label": "Giọng của tôi", "is_custom": true}
+    {"id": "Giọng của tôi", "label": "Giọng của tôi", "is_custom": true, "lang": "vi"}
   ]
 }
 ```

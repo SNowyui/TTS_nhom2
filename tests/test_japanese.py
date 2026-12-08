@@ -1,11 +1,13 @@
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 from fastapi import HTTPException
 
 from app import server
+from app.backend import Backend, Runtime
 from app.japanese import JapaneseRuntime, JapaneseTextError
 
 
@@ -18,10 +20,10 @@ class FakeKokoro:
 
 class JapaneseRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.runtime = JapaneseRuntime.__new__(JapaneseRuntime)
+        self.vietnamese = Runtime(Backend("onnx", "cpu", "fp32", "test"))
+        self.runtime = JapaneseRuntime(Path("unused"), cpu_lock=self.vietnamese.cpu_lock)
         self.runtime.engine = FakeKokoro()
         self.runtime.g2p = lambda text: ("phonemes", [])
-        self.runtime._lock = threading.Lock()
 
     def test_japanese_voice_prefix_resolves_only_supported_presets(self):
         self.assertEqual(self.runtime.resolve_voice("ja:jf_alpha"), "jf_alpha")
@@ -45,8 +47,47 @@ class JapaneseRuntimeTests(unittest.TestCase):
         cancel.set()
         self.assertEqual(list(self.runtime.iter_audio("こんにちは", "jf_alpha", cancel)), [])
 
+    def test_kokoro_releases_shared_lock_before_yielding(self):
+        stream = self.runtime.iter_audio("こんにちは", "jf_alpha", threading.Event())
+        try:
+            self.assertEqual(len(next(stream)), 4800)
+            self.assertTrue(self.vietnamese.cpu_lock.acquire(blocking=False))
+            self.vietnamese.cpu_lock.release()
+        finally:
+            stream.close()
+
+    def test_cancelled_wait_for_vietnamese_inference(self):
+        cancel = threading.Event()
+        finished = threading.Event()
+        chunks = []
+
+        def collect():
+            chunks.extend(self.runtime.iter_audio("こんにちは", "jf_alpha", cancel))
+            finished.set()
+
+        worker = threading.Thread(target=collect, daemon=True)
+        with self.vietnamese._guard():
+            worker.start()
+            self.assertFalse(finished.wait(0.1))
+            cancel.set()
+            self.assertTrue(finished.wait(1))
+        worker.join(1)
+        self.assertEqual(chunks, [])
+
 
 class JapaneseRequestTests(unittest.TestCase):
+    def test_lazy_kokoro_uses_the_vietnamese_cpu_lock(self):
+        vietnamese = Runtime(Backend("onnx", "cpu", "fp32", "test"))
+        with (
+            patch.object(server.STATE, "japanese_runtime", None),
+            patch.object(server.STATE, "japanese", {"state": "not_loaded"}),
+            patch.object(JapaneseRuntime, "load") as load,
+        ):
+            japanese = server._japanese_runtime(vietnamese)
+            self.assertIs(japanese._cpu_lock, vietnamese._guard())
+            self.assertIs(server._japanese_runtime(vietnamese), japanese)
+            load.assert_called_once()
+
     def test_invalid_requests_do_not_load_model(self):
         with patch.object(server, "_ready"), patch.object(server, "_japanese_runtime") as load:
             for request in (

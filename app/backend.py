@@ -258,6 +258,11 @@ class Runtime:
         ]
 
     # ── synthesis ────────────────────────────────────────────────────────────
+    @property
+    def cpu_lock(self):
+        """Share CPU inference admission with other engines in this process."""
+        return self._cpu_lock
+
     def _guard(self):
         return nullcontext() if self.backend.device == "cuda" else self._cpu_lock
 

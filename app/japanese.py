@@ -10,6 +10,7 @@ import json
 import logging
 import threading
 import time
+from _thread import LockType
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Callable
@@ -117,13 +118,16 @@ class JapaneseRuntime:
     backend_name = "kokoro-onnx"
     device = "cpu"
 
-    def __init__(self, directory: Path, progress: Callable | None = None):
+    def __init__(
+        self, directory: Path, *, cpu_lock: LockType,
+        progress: Callable | None = None,
+    ):
         self.directory = Path(directory)
         self.progress = progress
         self.engine = None
         self.g2p = None
         self.load_seconds = 0.0
-        self._lock = threading.Lock()
+        self._cpu_lock = cpu_lock
 
     def load(self) -> None:
         started = time.monotonic()
@@ -151,12 +155,13 @@ class JapaneseRuntime:
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError("Could not read Kokoro config.json") from exc
 
-        self.g2p = g2p
-        self.engine = Kokoro(
-            str(self.directory / "kokoro-v1.0.onnx"),
-            str(self.directory / "voices-v1.0.bin"),
-            vocab_config=str(config_path),
-        )
+        with self._cpu_lock:
+            self.engine = Kokoro(
+                str(self.directory / "kokoro-v1.0.onnx"),
+                str(self.directory / "voices-v1.0.bin"),
+                vocab_config=str(config_path),
+            )
+            self.g2p = g2p
         self.load_seconds = time.monotonic() - started
         log.info("Japanese Kokoro runtime ready in %.1fs", self.load_seconds)
 
@@ -167,12 +172,13 @@ class JapaneseRuntime:
         return resolve_japanese_voice(voice)
 
     def close(self) -> None:
-        voices = getattr(self.engine, "voices", None)
-        close = getattr(voices, "close", None)
-        if close:
-            close()
-        self.engine = None
-        self.g2p = None
+        with self._cpu_lock:
+            voices = getattr(self.engine, "voices", None)
+            close = getattr(voices, "close", None)
+            if close:
+                close()
+            self.engine = None
+            self.g2p = None
 
     def _generate(self, text: str, voice: str) -> np.ndarray:
         phonemes, _ = self.g2p(text)
@@ -195,16 +201,27 @@ class JapaneseRuntime:
         return np.clip(samples, -1.0, 1.0)
 
     def synth(self, text: str, voice: str) -> np.ndarray:
-        with self._lock:
+        with self._cpu_lock:
             return self._generate(text, voice)
 
     def iter_audio(self, text: str, voice: str, cancel: threading.Event):
         """Generate away from the event loop and yield bounded PCM chunks."""
-        with self._lock:
+        while not cancel.is_set():
+            if self._cpu_lock.acquire(timeout=0.05):
+                break
+        else:
+            return
+
+        try:
             if cancel.is_set():
                 return
             samples = self._generate(text, voice)
-            for start in range(0, len(samples), 4800):
-                if cancel.is_set():
-                    return
-                yield samples[start:start + 4800]
+        finally:
+            self._cpu_lock.release()
+
+        # Kokoro has generated the entire utterance; delivery can proceed
+        # without holding the shared inference lock.
+        for start in range(0, len(samples), 4800):
+            if cancel.is_set():
+                return
+            yield samples[start:start + 4800]
