@@ -174,3 +174,11 @@ ONNX Runtime reject the external-data file.
   cloning is a headline feature.
 - Long text is chunked internally (256 chars); there is no document/SRT import
   yet — the upstream Gradio app has one if you need the reference.
+
+## Chạy tiếng Nhật trên Windows
+
+1. Trong thư mục dự án, cài thư viện bằng `.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ja.txt`.
+2. Tải từ điển bằng `.\.venv\Scripts\python.exe -m unidic download`.
+3. Tải `kokoro-v1.0.onnx` và `voices-v1.0.bin` từ [Kokoro model-files-v1.1](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.1), rồi đặt cả hai vào `data/models/ja/`.
+4. Chạy `.\.venv\Scripts\python.exe run.py --backend cpu --port 8765`.
+5. Mở http://127.0.0.1:8765, chọn Tiếng Nhật → Alpha, nhập `こんにちは。`, rồi bấm Generate để nghe hoặc Save WAV để lưu.
