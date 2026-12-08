@@ -1,226 +1,471 @@
-import { fetchStatus, fetchVoices, requestSpeech, cloneVoice } from './api.js';
-import { defaultWavName, cleanWavName } from './filename.js';
-import { streamSpeech, stopPlayback } from './audio.js';
+import {
+  cloneVoice,
+  fetchStatus,
+  fetchVoices,
+  getApiKey,
+  requestSpeech,
+  setApiKey,
+} from './api.js';
+import { streamSpeech, stopPlayback as stopAudioPlayback } from './audio.js';
+import { initBatch } from './batch.js';
+import { cleanWavName, defaultWavName } from './filename.js';
+import { initSettings } from './settings.js';
 import { initTabs } from './tabs.js';
 import { initVoiceLibrary } from './voice-library.js';
-import { initSettings } from './settings.js';
-import { initBatch } from './batch.js';
 
 const $ = (id) => document.getElementById(id);
-let busy = false;
-let abort = null;
-let voiceLibCtrl = null;
-let settingsCtrl = null;
-let batchCtrl = null;
+const textEl = $('text');
+const voiceEl = $('voice');
+const speakBtn = $('speakBtn');
+const saveBtn = $('saveBtn');
+const stopBtn = $('stopBtn');
+const statusDot = $('statusDot');
+const statusText = $('statusText');
+const bannerError = $('bannerError');
+const playerLabel = $('playerLabel');
+const metricEl = $('metric');
+const barsEl = $('bars');
 
-function setPill(state, text) {
-  $('dot').className = 'dot ' + (state === 'ready' ? 'ready' : state === 'error' ? 'error' : '');
-  $('pillText').textContent = text;
+const apiKeyModal = $('apiKeyModal');
+const apiKeyForm = $('apiKeyForm');
+const apiKeyInput = $('apiKeyInput');
+const apiKeyError = $('apiKeyError');
+const apiKeyCancelBtn = $('apiKeyCancelBtn');
+
+let loadedVoices = [];
+let modelReady = false;
+let activeAbort = null;
+let playing = false;
+let preferredDefaultVoice = 'Minh Quân';
+
+function updateCounter() {
+  if ($('count') && textEl) {
+    $('count').textContent = String(textEl.value.length);
+  }
+  syncButtons();
+}
+
+async function downloadWavBlob(blob, filename, usePicker = true) {
+  if (usePicker && typeof window.showSaveFilePicker === 'function') {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: 'WAV Audio', accept: { 'audio/wav': ['.wav'] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Khởi tạo tab
+const tabs = initTabs();
+
+// Quản lý modal API Key (401)
+function openApiKeyModal(errorMsg = '') {
+  if (!apiKeyModal || !apiKeyInput) return;
+  apiKeyInput.value = getApiKey();
+  if (apiKeyError) {
+    if (errorMsg) {
+      apiKeyError.textContent = errorMsg;
+      apiKeyError.hidden = false;
+    } else {
+      apiKeyError.hidden = true;
+    }
+  }
+  if (!apiKeyModal.open) {
+    apiKeyModal.showModal();
+  }
+  setTimeout(() => apiKeyInput.focus(), 50);
+}
+
+window.addEventListener('vieneu:auth-required', (e) => {
+  openApiKeyModal(e.detail?.message || 'Vui lòng nhập API Key để tiếp tục.');
+});
+
+apiKeyCancelBtn?.addEventListener('click', () => {
+  apiKeyModal?.close();
+});
+
+apiKeyForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setApiKey(apiKeyInput.value);
+  if (apiKeyError) apiKeyError.hidden = true;
+  apiKeyModal?.close();
+  hideError();
+  await Promise.all([loadVoices(), settings.reloadServerSettings()]);
+});
+
+// Khởi tạo các module con
+const settings = initSettings({
+  onChange: () => {},
+  onOpenApiKeyModal: () => openApiKeyModal(),
+  onServerSettingsLoaded: (srv) => {
+    preferredDefaultVoice = srv?.default_voice || 'Minh Quân';
+    if (loadedVoices.length) {
+      applyVoices(loadedVoices);
+    }
+  },
+});
+
+const batch = initBatch({
+  getVoices: () => loadedVoices,
+  getSelectedVoice: () => voiceEl?.value || '',
+  isModelReady: () => modelReady,
+});
+
+const voiceLib = initVoiceLibrary({
+  fetchVoices,
+  cloneVoice,
+  onSelectVoice: (voiceId) => {
+    if (voiceEl) {
+      voiceEl.value = voiceId;
+      voiceEl.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    tabs.activate('tts');
+  },
+  onVoicesUpdated: (normalizedVoices) => {
+    applyVoices(normalizedVoices);
+  },
+  onPreviewVoice: async (voiceId, sampleText) => {
+    if (!modelReady || playing) return;
+    hideError();
+
+    playing = true;
+    syncButtons();
+    barsEl?.classList.add('active');
+    if (playerLabel) playerLabel.textContent = 'Đang nghe thử giọng…';
+    if (metricEl) metricEl.textContent = '';
+
+    const controller = new AbortController();
+    activeAbort = controller;
+
+    try {
+      await streamSpeech({
+        text: sampleText,
+        voice: voiceId,
+        signal: controller.signal,
+        onFirstAudio: () => {
+          if (playerLabel) playerLabel.textContent = 'Đang phát mẫu giọng…';
+        },
+      });
+      if (playerLabel) playerLabel.textContent = 'Hoàn tất nghe thử';
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        showError(err.message);
+        if (playerLabel) playerLabel.textContent = 'Lỗi nghe thử';
+      }
+    } finally {
+      activeAbort = null;
+      playing = false;
+      barsEl?.classList.remove('active');
+      syncButtons();
+    }
+  },
+});
+
+textEl?.addEventListener('input', updateCounter);
+
+function showError(msg) {
+  if (!bannerError) return;
+  bannerError.textContent = msg;
+  bannerError.classList.add('visible');
+}
+
+function hideError() {
+  bannerError?.classList.remove('visible');
+}
+
+function syncButtons() {
+  const hasText = Boolean(textEl?.value.trim().length);
+  if (speakBtn) speakBtn.disabled = !modelReady || !hasText || playing;
+  if (saveBtn) saveBtn.disabled = !modelReady || !hasText || playing;
+  if (stopBtn) stopBtn.disabled = !playing;
+  const cloneBtn = $('cloneBtn');
+  if (cloneBtn) {
+    cloneBtn.disabled =
+      !modelReady || !$('cloneName')?.value.trim() || !$('cloneFile')?.files?.length;
+  }
+  batch?.syncActionButtons?.();
+}
+
+function applyVoices(voices) {
+  loadedVoices = Array.isArray(voices) ? voices : [];
+  const previous = voiceEl?.value;
+
+  if (voiceEl) {
+    voiceEl.innerHTML = '';
+    if (!loadedVoices.length) {
+      const o = document.createElement('option');
+      o.textContent = 'Không có giọng khả dụng';
+      voiceEl.appendChild(o);
+      voiceEl.disabled = true;
+    } else {
+      for (const v of loadedVoices) {
+        const o = document.createElement('option');
+        o.value = v.id;
+        o.textContent = v.name || v.id;
+        voiceEl.appendChild(o);
+      }
+      const chosen = [previous, preferredDefaultVoice].find(
+        (id) => id && loadedVoices.some((v) => v.id === id)
+      );
+      if (chosen) voiceEl.value = chosen;
+      voiceEl.disabled = false;
+    }
+  }
+
+  batch?.populateVoices?.(loadedVoices, preferredDefaultVoice);
+  settings?.populateDefaultVoices?.(loadedVoices);
+  voiceLib?.setVoices?.(loadedVoices);
+  syncButtons();
 }
 
 async function loadVoices() {
-  const { voices } = await fetchVoices();
-  $('voice').innerHTML = voices.map((v) => `<option value="${v.id}">${v.label}</option>`).join('');
-  return voices;
-}
-
-async function poll() {
   try {
-    const s = await fetchStatus();
-    if (s.state === 'ready') {
-      const dev = s.device === 'cuda' ? `GPU · ${s.gpu || 'CUDA'}` : 'CPU';
-      setPill('ready', `${dev} · ${s.voices} voices`);
-      $('pill').title = `${s.reason} · ${s.engine} ${s.precision}`
-        + (s.load_seconds ? ` · loaded in ${s.load_seconds}s` : '');
-      if (!busy) $('go').disabled = false;
-      if ($('hint').dataset.loading) {
-        $('hint').dataset.loading = '';
-        $('hint').textContent = 'Streams as it generates — audio starts before the sentence is finished.';
-        $('prog').style.width = '0%';
-      }
-      if (!$('voice').options.length) await loadVoices();
-      return;
-    }
-    if (s.state === 'error') {
-      setPill('error', 'model failed to load');
-      $('err').textContent = (s.download && s.download.error) || s.error || 'unknown error';
-      return;
-    }
-    const dl = s.download || {};
-    if (dl.active) {
-      const pct = dl.total ? Math.floor((dl.done / dl.total) * 100) : 0;
-      setPill('loading', `downloading model… ${pct}%`);
-      $('prog').style.width = pct + '%';
-      $('hint').dataset.loading = '1';
-      $('hint').textContent =
-        `${(dl.done / 1e6).toFixed(0)} / ${(dl.total / 1e6).toFixed(0)} MB — first run only, next launches are instant`;
-    } else {
-      setPill('loading', 'loading model…');
-      $('hint').dataset.loading = '1';
-      $('hint').textContent = 'loading the model into memory…';
-    }
-    $('go').disabled = true;
-    setTimeout(poll, 700);
-  } catch {
-    setPill('loading', 'backend offline');
-    setTimeout(poll, 1200);
+    const voices = await fetchVoices();
+    const list = Array.isArray(voices) ? voices : (voices?.voices || []);
+    applyVoices(list);
+  } catch (err) {
+    showError(err.message);
   }
 }
 
+// Theo dõi trạng thái tải mô hình & mạng
+let pollHandle = null;
+async function pollStatus() {
+  if (pollHandle) {
+    clearTimeout(pollHandle);
+    pollHandle = null;
+  }
+
+  try {
+    const st = await fetchStatus();
+    settings?.setDesktopMode?.(st.mode === 'desktop');
+
+    const dl = st.download || {};
+    const dlWrap = $('downloadWrap');
+    if (dlWrap) {
+      const isDownloading = Boolean(dl.active);
+      dlWrap.classList.toggle('visible', isDownloading);
+      if (isDownloading) {
+        if ($('downloadFile')) {
+          $('downloadFile').textContent = `Đang tải trọng số mô hình: ${dl.file || '…'}`;
+        }
+        if (dl.total > 0) {
+          const pct = Math.min(100, Math.round((dl.done / dl.total) * 100));
+          if ($('downloadPct')) $('downloadPct').textContent = `${pct}%`;
+          if ($('downloadFill')) $('downloadFill').style.width = `${pct}%`;
+        }
+      } else {
+        if ($('downloadPct')) $('downloadPct').textContent = '';
+        if ($('downloadFill')) $('downloadFill').style.width = '0%';
+      }
+    }
+
+    if (st.state === 'loading') {
+      if (statusDot) statusDot.className = 'dot loading';
+      if (statusText) {
+        statusText.textContent = dl.active
+          ? 'Đang tải mô hình từ mạng…'
+          : 'Đang nạp mô hình vào bộ nhớ…';
+      }
+      pollHandle = setTimeout(pollStatus, 800);
+      return;
+    }
+
+    if (st.state === 'error') {
+      if (statusDot) statusDot.className = 'dot error';
+      if (statusText) statusText.textContent = 'Lỗi nạp mô hình';
+      const rawErr = String(st.error || '');
+      const isNetworkIssue =
+        !navigator.onLine ||
+        /ConnectionError|Timeout|URLError|MaxRetryError|Temporary failure|NameResolutionError|offline|network/i.test(
+          rawErr
+        );
+      showError(
+        isNetworkIssue
+          ? `Không thể tải mô hình do mất kết nối mạng. Vui lòng kiểm tra Internet và khởi động lại ứng dụng. (${rawErr})`
+          : `Nạp mô hình thất bại: ${rawErr}`
+      );
+      return;
+    }
+
+    // Sẵn sàng
+    modelReady = true;
+    if (statusDot) statusDot.className = 'dot ready';
+    if (statusText) {
+      statusText.textContent = `Sẵn sàng (${st.device || 'cpu'} · ${st.precision || 'int8'})`;
+    }
+    if ($('footDetail')) {
+      $('footDetail').textContent = `${st.engine || 'VieNeu'} · ${st.voices || 0} giọng`;
+    }
+    if (settings?.get?.().autoClearError) hideError();
+    await loadVoices();
+  } catch (err) {
+    if (statusDot) statusDot.className = 'dot error';
+    if (statusText) statusText.textContent = 'Mất kết nối máy chủ';
+    showError(err.message);
+    pollHandle = setTimeout(pollStatus, 2500);
+  }
+}
+
+function stopPlayback() {
+  stopAudioPlayback();
+  if (activeAbort) {
+    activeAbort.abort();
+    activeAbort = null;
+  }
+  playing = false;
+  barsEl?.classList.remove('active');
+  if (playerLabel) playerLabel.textContent = 'Đã dừng';
+  syncButtons();
+}
+
 async function speak() {
-  const text = $('text').value.trim();
-  if (!text || busy) return;
-  const cfg = settingsCtrl?.getSettings();
-  if (!cfg || cfg.autoClearError) $('err').textContent = '';
-  busy = true;
-  $('go').disabled = true;
-  $('stop').disabled = false;
-  $('prog').style.width = '0%';
-  abort = new AbortController();
+  const text = textEl?.value.trim() || '';
+  if (!text || !modelReady || playing) return;
+  hideError();
+
+  playing = true;
+  syncButtons();
+  barsEl?.classList.add('active');
+  if (playerLabel) playerLabel.textContent = 'Đang tổng hợp giọng nói…';
+  if (metricEl) metricEl.textContent = '';
+
+  const controller = new AbortController();
+  activeAbort = controller;
+  const t0 = performance.now();
+  let totalSamples = 0;
 
   try {
     await streamSpeech({
       text,
-      voice: $('voice').value,
-      signal: abort.signal,
-      onFirstAudio: (ms) => { $('hint').textContent = `first audio in ${ms} ms`; },
+      voice: voiceEl?.value || '',
+      signal: controller.signal,
+      onFirstAudio: () => {
+        if (playerLabel) playerLabel.textContent = 'Đang phát…';
+      },
       onProgress: (samples) => {
-        $('prog').style.width = Math.min(100, (samples / 48000) * 12) + '%';
-        $('meta').textContent = `${(samples / 48000).toFixed(1)} s generated`;
+        totalSamples = samples;
       },
     });
-  } catch (e) {
-    if (e.name !== 'AbortError') $('err').textContent = e.message;
+    const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
+    const duration = totalSamples / 48000;
+    if (playerLabel) playerLabel.textContent = 'Hoàn tất';
+    if (metricEl && duration > 0) {
+      metricEl.textContent = `${duration.toFixed(1)}s âm thanh · ${elapsed}s xử lý`;
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      showError(err.message);
+      if (playerLabel) playerLabel.textContent = 'Lỗi';
+    }
   } finally {
-    busy = false;
-    $('go').disabled = false;
-    $('stop').disabled = true;
-    $('prog').style.width = '100%';
+    activeAbort = null;
+    playing = false;
+    barsEl?.classList.remove('active');
+    syncButtons();
   }
 }
 
 async function saveWav() {
-  const text = $('text').value.trim();
-  if (!text) return;
-  const fname = cleanWavName($('fname').value);
-  $('fname').value = fname;
-  const cfg = settingsCtrl?.getSettings();
-  const allowPicker = !cfg || cfg.useSaveFilePicker;
+  const text = textEl?.value.trim() || '';
+  if (!text || !modelReady || playing) return;
+  hideError();
 
-  let handle = null;
-  if (allowPicker && window.showSaveFilePicker) {
-    try {
-      handle = await window.showSaveFilePicker({
-        suggestedName: fname,
-        types: [{ description: 'WAV audio', accept: { 'audio/wav': ['.wav'] } }],
-      });
-    } catch (e) {
-      if (e.name === 'AbortError') { $('meta').textContent = 'cancelled'; return; }
-    }
-  }
+  playing = true;
+  syncButtons();
+  if (playerLabel) playerLabel.textContent = 'Đang xuất tệp WAV…';
+  const controller = new AbortController();
+  activeAbort = controller;
 
-  $('meta').textContent = 'rendering…';
   try {
-    const res = await requestSpeech({ text, voice: $('voice').value, stream: false });
+    const res = await requestSpeech({
+      text,
+      voice: voiceEl?.value || '',
+      stream: false,
+      signal: controller.signal,
+    });
     const blob = await res.blob();
-    if (handle) {
-      const w = await handle.createWritable();
-      await w.write(blob);
-      await w.close();
-      $('meta').textContent = `saved ${handle.name}`;
-      return;
+    const name = cleanWavName(text.slice(0, 40), defaultWavName());
+    await downloadWavBlob(blob, name, settings?.get?.().useSavePicker ?? true);
+    if (playerLabel) playerLabel.textContent = `Đã lưu ${name}`;
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      showError(err.message);
+      if (playerLabel) playerLabel.textContent = 'Lỗi xuất WAV';
     }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fname;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    $('meta').textContent = `saved ${fname}`;
-  } catch (e) {
-    $('err').textContent = e.message;
+  } finally {
+    activeAbort = null;
+    playing = false;
+    syncButtons();
   }
 }
 
-async function clone() {
-  const name = $('cloneName').value.trim();
-  const file = $('cloneFile').files[0];
-  if (!name || !file) { $('cloneMsg').textContent = 'need a name and a clip'; return; }
-  $('cloneMsg').textContent = 'cloning…';
+speakBtn?.addEventListener('click', speak);
+saveBtn?.addEventListener('click', saveWav);
+stopBtn?.addEventListener('click', stopPlayback);
+
+// Nhân bản giọng
+$('cloneName')?.addEventListener('input', syncButtons);
+$('cloneFile')?.addEventListener('change', syncButtons);
+$('cloneBtn')?.addEventListener('click', async () => {
+  const name = $('cloneName')?.value.trim() || '';
+  const file = $('cloneFile')?.files?.[0];
+  if (!name || !file) return;
+
+  const btn = $('cloneBtn');
+  const st = $('cloneStatus');
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = 'Đang xử lý mẫu giọng…';
   try {
-    await cloneVoice(name, file);
-    await loadVoices();
-    await voiceLibCtrl?.refresh();
-    $('voice').value = name;
-    $('cloneMsg').textContent = 'added';
-  } catch (e) {
-    $('cloneMsg').textContent = e.message;
+    const res = await cloneVoice(name, file);
+    if ($('cloneName')) $('cloneName').value = '';
+    if ($('cloneFile')) $('cloneFile').value = '';
+    if (st) st.textContent = `Đã thêm giọng "${name}".`;
+    if (res?.voices) applyVoices(res.voices);
+  } catch (err) {
+    if (st) st.textContent = err.message;
+  } finally {
+    syncButtons();
   }
-}
-
-function switchTab(tabName) {
-  document.querySelector(`.tab-btn[data-tab="${tabName}"]`)?.click();
-}
-
-settingsCtrl = initSettings({ fetchStatus });
-
-voiceLibCtrl = initVoiceLibrary({
-  fetchVoices,
-  cloneVoice: async (name, file) => {
-    await cloneVoice(name, file);
-    await loadVoices();
-    $('voice').value = name;
-  },
-  onSelectVoice: (voiceId) => {
-    $('voice').value = voiceId;
-    $('voice').dispatchEvent(new Event('change', { bubbles: true }));
-    switchTab('tts');
-  },
-  onPreviewVoice: (voiceId, sampleText) => {
-    $('voice').value = voiceId;
-    if (!$('text').value.trim()) $('text').value = sampleText;
-    switchTab('tts');
-    speak();
-  },
 });
 
-batchCtrl = initBatch({
-  getVoice: () => $('voice').value,
-  streamSpeech: async (opts) => {
-    if (busy) throw new Error('Engine đang bận xử lý một tác vụ khác.');
-    busy = true;
-    $('go').disabled = true;
-    try {
-      return await streamSpeech(opts);
-    } finally {
-      busy = false;
-      $('go').disabled = false;
+// PHÍM TẮT TOÀN CỤC: Ctrl+Enter (Generate) & Esc (Stop)
+document.addEventListener('keydown', (e) => {
+  if (apiKeyModal && apiKeyModal.open) return;
+
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault();
+    const activeTab = document.querySelector('.tabpanel.active')?.id;
+    if (activeTab === 'panel-batch') {
+      batch?.startDefault?.();
+    } else if (activeTab === 'panel-tts') {
+      speak();
     }
-  },
-  stopPlayback,
-  onUseInTts: (chunkText) => {
-    $('text').value = chunkText;
-    switchTab('tts');
-  },
+  } else if (e.key === 'Escape') {
+    if (playing) {
+      e.preventDefault();
+      stopPlayback();
+    } else if (batch?.isRunning?.()) {
+      e.preventDefault();
+      batch.cancel();
+    }
+  }
 });
 
-initTabs({
-  onSelect: (tabName) => {
-    if (tabName === 'voices') voiceLibCtrl?.refresh();
-    if (tabName === 'settings') settingsCtrl?.refreshRuntimeInfo();
-  },
-});
-
-$('go').onclick = speak;
-$('fname').value = defaultWavName();
-$('stop').onclick = () => {
-  abort?.abort();
-  batchCtrl?.stop();
-  stopPlayback();
-  busy = false;
-  $('go').disabled = false;
-  $('stop').disabled = true;
-};
-$('save').onclick = saveWav;
-$('cloneBtn').onclick = clone;
-poll();
+updateCounter();
+pollStatus();
