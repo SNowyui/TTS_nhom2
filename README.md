@@ -80,6 +80,48 @@ gracefully shuts it down. Background logs are written to `data/server.log`
 (or `%LOCALAPPDATA%\VieNeuTTS\server.log` in the packaged app).
 Opens `http://127.0.0.1:8765` (`--port`, `--host`, `--no-browser` available).
 
+## 3.1. Gợi ý lựa chọn model tiếng Nhật
+
+| Model / Engine | Runtime | Đánh giá và khuyến nghị |
+| --- | --- | --- |
+| [Kokoro-82M (kokoro-onnx)](https://huggingface.co/hexgrad/Kokoro-82M) | ONNX Runtime. Dự án dùng CPU cho giọng Nhật. | **Lựa chọn chính.** Model 82 triệu tham số, giấy phép Apache-2.0, dùng Misaki để chuyển chữ Nhật sang âm vị. Phù hợp với mục tiêu chạy trên CPU và dùng lại model đã tải khi không có mạng. |
+| [VOICEVOX Core](https://github.com/VOICEVOX/voicevox_core) | ONNX Runtime qua C API hoặc Python, hỗ trợ CPU và GPU. | Có nhiều giọng nhân vật tiếng Nhật, phù hợp khi cần thêm lựa chọn giọng. Kiểm tra điều khoản của từng giọng trước khi sử dụng. |
+| [Style-Bert VITS2](https://github.com/litagin02/Style-Bert-VITS2) | PyTorch. GPU phù hợp cho huấn luyện và tinh chỉnh mô hình. | Phù hợp khi cần điều khiển biểu cảm hoặc tinh chỉnh giọng. Cân nhắc cho nhánh Server GPU khi có nhu cầu. |
+
+### Chạy Kokoro trong dự án
+
+Japanese speech uses Kokoro ONNX on CPU and Misaki's Japanese G2P. Run these
+commands with the same Python environment you use to start the app:
+
+```sh
+python -m pip install -r requirements.txt
+python run.py --backend cpu
+```
+
+The standard requirements install UniDic Lite with its dictionary included.
+Use the commands above when updating an existing source installation.
+On Windows, run from source to use this setup. Close any running copy of the
+earlier Windows app before starting the source app on the same port.
+
+The first Japanese request downloads the versioned ONNX model and voice pack
+into `DATA/models/ja` (about 354 MB total). The downloads are SHA-256 checked,
+and later launches reuse the local model files.
+
+In the **TTS** tab, set **Ngôn ngữ** to **Tiếng Nhật (日本語)**, choose
+**Alpha** or **Kumo** under **Giọng đọc**, and press **Nghe giọng mẫu** to hear
+a sample. To read your own Japanese text, enter it and press **Đọc ngay**.
+The endpoint also accepts
+`{"text":"こんにちは。","lang":"ja","stream":true}`; callers may pass
+`voice:"ja:jf_alpha"` or `voice:"ja:jm_kumo"`. Output keeps the app's existing
+48 kHz, mono, signed 16-bit PCM contract. Kokoro currently synthesizes a full
+Japanese utterance before returning its first audio chunk, so Japanese first
+audio can take longer than the Vietnamese stream. Voice cloning remains
+Vietnamese-only.
+
+The Kokoro model, Python package and voice assets have separate licensing
+terms. Check the current terms for the exact model and voice pack before
+redistributing them in an installer or Docker image.
+
 ## Backend selection
 
 | `--backend` | CUDA present | Result |

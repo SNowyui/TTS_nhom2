@@ -59,6 +59,13 @@
 
         <div class="controls">
           <div>
+            <label for="language">Ngôn ngữ</label>
+            <select id="language">
+              <option value="vi">Tiếng Việt</option>
+              <option value="ja">Tiếng Nhật (日本語)</option>
+            </select>
+          </div>
+          <div>
             <label for="voice">Giọng đọc</label>
             <select id="voice" disabled><option>Đang tải danh sách giọng…</option></select>
           </div>
@@ -69,6 +76,7 @@
               </svg>
               Đọc ngay
             </button>
+            <button class="ghost" id="previewVoice" type="button" disabled>Nghe giọng mẫu</button>
             <button class="ghost" id="saveBtn" disabled>Lưu WAV</button>
             <button class="ghost" id="stopBtn" disabled title="Phím tắt: Esc">Dừng</button>
           </div>

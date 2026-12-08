@@ -25,13 +25,14 @@ proxy có TLS.
 | Endpoint | Phản hồi `200 OK` |
 | --- | --- |
 | `GET /api/health` | `{"ok": true, "state": "ready"}`. Khi `state` là `loading` hoặc `error`, `ok` là `false` và HTTP vẫn trả `200`. |
-| `GET /api/status` | `mode`, `state`, `engine`, `device`, `precision`, `reason`, `gpu`, `load_seconds`, `sample_rate`, `voices`, `error`, `voice_library_error` và `download`. |
+| `GET /api/status` | `mode`, `state`, `engine`, `device`, `precision`, `reason`, `gpu`, `load_seconds`, `sample_rate`, `voices`, `error`, `voice_library_error`, `download` và `japanese`. |
 
 - `state` nhận `loading`, `ready` hoặc `error`. `error` là chuỗi mô tả lỗi hoặc `null`.
 - `engine` nhận `onnx` hoặc `pytorch`, `device` nhận `cpu` hoặc `cuda`, và `precision` nhận `fp32`, `int8` hoặc `bf16/fp16`. Ba trường này có thể là `null` trước khi chọn xong backend. `reason` mô tả lý do chọn backend, `gpu` là tên GPU hoặc chuỗi rỗng, `load_seconds` là số giây nạp model hoặc `null`.
 - `sample_rate` là `48000`. `voices` là số giọng hiện có khi `ready`.
 - `voice_library_error` là thông báo khi thư viện giọng tùy chỉnh không đọc được, hoặc `null` khi bình thường. Model vẫn có thể ở trạng thái `ready` và tổng hợp bằng giọng hệ thống.
 - `download` có `active` (boolean), `done` và `total` (byte), `file` (tên tệp hoặc chuỗi rỗng), `error` (chuỗi hoặc `null`).
+- `japanese.state` nhận `disabled`, `not_loaded`, `loading`, `ready` hoặc `error`. Ở trạng thái `disabled`, cập nhật bản chạy từ mã nguồn bằng `python -m pip install -r requirements.txt` rồi khởi động lại ứng dụng. Kokoro chỉ tải khi nhận yêu cầu tiếng Nhật hợp lệ đầu tiên; `japanese.download` có `done` và `total` (byte) trong lần tải model/voice.
 
 ## Thư viện giọng
 
@@ -41,6 +42,8 @@ proxy có TLS.
 {
   "voices": [
     {"id": "Mai Anh", "label": "Mai Anh", "is_custom": false},
+    {"id": "ja:jf_alpha", "label": "日本語 · Alpha (女性)", "is_custom": false, "lang": "ja"},
+    {"id": "ja:jm_kumo", "label": "日本語 · Kumo (男性)", "is_custom": false, "lang": "ja"},
     {"id": "Giọng của tôi", "label": "Giọng của tôi", "is_custom": true}
   ]
 }
@@ -64,10 +67,13 @@ Nếu `user_voices.json` bị hỏng, sai cấu trúc hoặc không đọc đư�
 
 ## Tổng hợp giọng nói
 
-`POST /api/speech` nhận JSON.
+`POST /api/speech` nhận JSON. Chọn giọng Nhật bằng ID `ja:jf_alpha` hoặc
+`ja:jm_kumo`; cũng có thể truyền `lang:"ja"` để dùng giọng Nhật mặc định.
+Nếu bỏ qua `lang`, ngôn ngữ được suy ra từ prefix của `voice`, còn request cũ
+không có prefix tiếp tục chạy tiếng Việt.
 
 ```json
-{"text": "Xin chào.", "voice": "Mai Anh", "stream": true}
+{"text": "こんにちは。", "voice": "ja:jf_alpha", "lang": "ja", "stream": true}
 ```
 
 `text` bắt buộc và dài 1–3000 ký tự. Nội dung chỉ gồm khoảng trắng trả `400`. Khi bỏ qua `voice`, ứng dụng dùng `default_voice` trong cài đặt. `stream` mặc định là `true`.

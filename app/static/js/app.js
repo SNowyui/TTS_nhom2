@@ -16,6 +16,14 @@ import { initVoiceLibrary } from './voice-library.js';
 const $ = (id) => document.getElementById(id);
 const textEl = $('text');
 const voiceEl = $('voice');
+const languageEl = $('language');
+const previewBtn = $('previewVoice');
+const japaneseSample = 'こんにちは。音声の試聴です。';
+const vietnameseSample = 'Xin chào, đây là bản nghe thử giọng đọc từ VieNeu TTS.';
+
+function voiceLanguage(id) {
+  return id.startsWith('ja:') ? 'ja' : 'vi';
+}
 const speakBtn = $('speakBtn');
 const saveBtn = $('saveBtn');
 const stopBtn = $('stopBtn');
@@ -130,17 +138,15 @@ const voiceLib = initVoiceLibrary({
   fetchVoices,
   cloneVoice,
   onSelectVoice: (voiceId) => {
-    if (voiceEl) {
-      voiceEl.value = voiceId;
-      voiceEl.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+    languageEl.value = voiceLanguage(voiceId);
+    renderVoiceOptions(voiceId);
     tabs.activate('tts');
   },
   onVoicesUpdated: (normalizedVoices) => {
     applyVoices(normalizedVoices);
   },
   onPreviewVoice: async (voiceId, sampleText) => {
-    if (!modelReady || playing) return;
+    if (!voiceId || !modelReady || playing) return;
     hideError();
 
     playing = true;
@@ -154,7 +160,7 @@ const voiceLib = initVoiceLibrary({
 
     try {
       await streamSpeech({
-        text: sampleText,
+        text: voiceLanguage(voiceId) === 'ja' ? japaneseSample : sampleText,
         voice: voiceId,
         signal: controller.signal,
         onFirstAudio: () => {
@@ -190,8 +196,10 @@ function hideError() {
 
 function syncButtons() {
   const hasText = Boolean(textEl?.value.trim().length);
-  if (speakBtn) speakBtn.disabled = !modelReady || !hasText || playing;
-  if (saveBtn) saveBtn.disabled = !modelReady || !hasText || playing;
+  const unavailable = !modelReady || !voiceEl?.value || playing;
+  if (speakBtn) speakBtn.disabled = unavailable || !hasText;
+  if (saveBtn) saveBtn.disabled = unavailable || !hasText;
+  if (previewBtn) previewBtn.disabled = unavailable;
   if (stopBtn) stopBtn.disabled = !playing;
   const cloneBtn = $('cloneBtn');
   if (cloneBtn) {
@@ -201,34 +209,30 @@ function syncButtons() {
   batch?.syncActionButtons?.();
 }
 
+function renderVoiceOptions(previous = voiceEl.value) {
+  const language = languageEl.value;
+  const filtered = loadedVoices.filter(({ id }) => voiceLanguage(id) === language);
+  voiceEl.replaceChildren(...filtered.map(({ id, name, label }) => new Option(name || label || id, id)));
+  if (!filtered.length) {
+    const msg = language === 'ja' ? 'Chưa có giọng Nhật' : 'Không có giọng khả dụng';
+    voiceEl.add(new Option(msg, ''));
+  }
+  const chosen = [previous, preferredDefaultVoice].find(
+    (id) => id && filtered.some((v) => v.id === id)
+  );
+  if (chosen) voiceEl.value = chosen;
+  voiceEl.disabled = !filtered.length;
+  textEl.placeholder = language === 'ja'
+    ? 'Nhập văn bản tiếng Nhật muốn đọc…'
+    : 'Nhập hoặc dán đoạn văn bản tiếng Việt muốn chuyển thành giọng nói…';
+  syncButtons();
+}
+
 function applyVoices(voices) {
   loadedVoices = Array.isArray(voices) ? voices : [];
-  const previous = voiceEl?.value;
-
-  if (voiceEl) {
-    voiceEl.innerHTML = '';
-    if (!loadedVoices.length) {
-      const o = document.createElement('option');
-      o.textContent = 'Không có giọng khả dụng';
-      voiceEl.appendChild(o);
-      voiceEl.disabled = true;
-    } else {
-      for (const v of loadedVoices) {
-        const o = document.createElement('option');
-        o.value = v.id;
-        o.textContent = v.name || v.id;
-        voiceEl.appendChild(o);
-      }
-      const chosen = [previous, preferredDefaultVoice].find(
-        (id) => id && loadedVoices.some((v) => v.id === id)
-      );
-      if (chosen) voiceEl.value = chosen;
-      voiceEl.disabled = false;
-    }
-  }
-
+  renderVoiceOptions();
   batch?.populateVoices?.(loadedVoices, preferredDefaultVoice);
-  settings?.populateDefaultVoices?.(loadedVoices);
+  settings?.populateDefaultVoices?.(loadedVoices.filter(({ id }) => voiceLanguage(id) === 'vi'));
   voiceLib?.setVoices?.(loadedVoices);
   syncButtons();
 }
@@ -255,7 +259,10 @@ async function pollStatus() {
     const st = await fetchStatus();
     settings?.setDesktopMode?.(st.mode === 'desktop');
 
-    const dl = st.download || {};
+    const ja = st.japanese;
+    const dl = ja?.state === 'loading'
+      ? { ...ja.download, active: true, file: 'Kokoro tiếng Nhật' }
+      : st.download || {};
     const dlWrap = $('downloadWrap');
     if (dlWrap) {
       const isDownloading = Boolean(dl.active);
@@ -304,6 +311,7 @@ async function pollStatus() {
     }
 
     // Sẵn sàng
+    const firstReady = !modelReady;
     modelReady = true;
     if (statusDot) statusDot.className = 'dot ready';
     if (statusText) {
@@ -312,9 +320,12 @@ async function pollStatus() {
     if ($('footDetail')) {
       $('footDetail').textContent = `${st.engine || 'VieNeu'} · ${st.voices || 0} giọng`;
     }
-    if (settings?.get?.().autoClearError) hideError();
-    await loadVoices();
+    if (firstReady && settings?.get?.().autoClearError) hideError();
+    if (firstReady || !loadedVoices.length) await loadVoices();
+    pollHandle = setTimeout(pollStatus, 1500);
   } catch (err) {
+    modelReady = false;
+    syncButtons();
     if (statusDot) statusDot.className = 'dot error';
     if (statusText) statusText.textContent = 'Mất kết nối máy chủ';
     showError(err.message);
@@ -334,9 +345,16 @@ function stopPlayback() {
   syncButtons();
 }
 
-async function speak() {
-  const text = textEl?.value.trim() || '';
-  if (!text || !modelReady || playing) return;
+function canReadText(text, voice) {
+  if (voiceLanguage(voice) !== 'ja' || /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text)) {
+    return true;
+  }
+  showError('Hãy nhập văn bản bằng tiếng Nhật để dùng giọng Alpha hoặc Kumo.');
+  return false;
+}
+
+async function speak(text = textEl.value.trim(), voice = voiceEl.value) {
+  if (!text || !voice || !modelReady || playing || !canReadText(text, voice)) return;
   hideError();
 
   playing = true;
@@ -353,7 +371,7 @@ async function speak() {
   try {
     await streamSpeech({
       text,
-      voice: voiceEl?.value || '',
+      voice,
       signal: controller.signal,
       onFirstAudio: () => {
         if (playerLabel) playerLabel.textContent = 'Đang phát…';
@@ -382,8 +400,9 @@ async function speak() {
 }
 
 async function saveWav() {
-  const text = textEl?.value.trim() || '';
-  if (!text || !modelReady || playing) return;
+  const text = textEl.value.trim();
+  const voice = voiceEl.value;
+  if (!text || !voice || !modelReady || playing || !canReadText(text, voice)) return;
   hideError();
 
   playing = true;
@@ -395,7 +414,7 @@ async function saveWav() {
   try {
     const res = await requestSpeech({
       text,
-      voice: voiceEl?.value || '',
+      voice,
       stream: false,
       signal: controller.signal,
     });
@@ -415,7 +434,11 @@ async function saveWav() {
   }
 }
 
-speakBtn?.addEventListener('click', speak);
+languageEl.addEventListener('change', () => renderVoiceOptions());
+speakBtn?.addEventListener('click', () => speak());
+previewBtn?.addEventListener('click', () => {
+  speak(languageEl.value === 'ja' ? japaneseSample : vietnameseSample);
+});
 saveBtn?.addEventListener('click', saveWav);
 stopBtn?.addEventListener('click', stopPlayback);
 
@@ -432,11 +455,11 @@ $('cloneBtn')?.addEventListener('click', async () => {
   if (btn) btn.disabled = true;
   if (st) st.textContent = 'Đang xử lý mẫu giọng…';
   try {
-    const res = await cloneVoice(name, file);
+    await cloneVoice({ name, file });
     if ($('cloneName')) $('cloneName').value = '';
     if ($('cloneFile')) $('cloneFile').value = '';
     if (st) st.textContent = `Đã thêm giọng "${name}".`;
-    if (res?.voices) applyVoices(res.voices);
+    await loadVoices();
   } catch (err) {
     if (st) st.textContent = err.message;
   } finally {
