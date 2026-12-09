@@ -11,9 +11,11 @@ import os
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))  # noqa: F821 - SPECPATH is provided by PyInstaller
 ICON = os.path.join(ROOT, "packaging", "app.ico")
+STATIC_DIR = os.path.join(ROOT, "app", "static")
 
 datas = [
-    (os.path.join(ROOT, "app", "static"), "app/static"),
+    # Preserve the directory tree so relative imports between JS modules work.
+    (STATIC_DIR, "app/static"),
     *collect_data_files("vieneu"),          # preset voice assets, samples
     *collect_data_files("sea_g2p"),         # sea_g2p.bin dictionary
     *copy_metadata("vieneu"),
@@ -79,6 +81,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
+    contents_directory="_internal",
     name="VieNeuTTS",
     debug=False,
     bootloader_ignore_signals=False,

@@ -13,21 +13,46 @@ Set-Location $root
 $py = Join-Path $root '.venv\Scripts\python.exe'
 if (-not (Test-Path $py)) { throw "venv not found: $py" }
 
+& $py -m PyInstaller --version
+if ($LASTEXITCODE -ne 0) {
+    throw 'Install desktop dependencies with .venv\Scripts\python.exe -m pip install -r requirements-desktop.txt'
+}
+
 $suffix = if ($Full) { '-full' } else { '' }
+$bundleSource = Join-Path $root 'models\bundle'
+if ($Full) {
+    & $py -c "import sys; from pathlib import Path; from app.download import bundle_ready; sys.exit(0 if bundle_ready(Path(sys.argv[1]), 'fp32') else 'Missing or incomplete fp32 model bundle')" $bundleSource
+    if ($LASTEXITCODE -ne 0) { throw "A complete fp32 model bundle is required at $bundleSource" }
+}
 
 Write-Host '== cleaning =='
 Remove-Item build, dist -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host '== freezing (PyInstaller) =='
 & $py -m PyInstaller packaging\vieneu.spec --noconfirm --distpath dist --workpath build
-if (-not (Test-Path 'dist\VieNeuTTS\VieNeuTTS.exe')) { throw 'PyInstaller did not produce dist\VieNeuTTS\VieNeuTTS.exe' }
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path 'dist\VieNeuTTS\VieNeuTTS.exe' -PathType Leaf)) {
+    throw 'PyInstaller did not produce dist\VieNeuTTS\VieNeuTTS.exe'
+}
+
+$staticSource = Join-Path $root 'app\static'
+$staticBundle = Join-Path $root 'dist\VieNeuTTS\_internal\app\static'
+foreach ($asset in (Get-ChildItem -LiteralPath $staticSource -Recurse -File)) {
+    $relativePath = $asset.FullName.Substring($staticSource.Length + 1)
+    if (-not (Test-Path -LiteralPath (Join-Path $staticBundle $relativePath) -PathType Leaf)) {
+        throw "Missing packaged UI asset: $relativePath"
+    }
+}
 
 if ($Full) {
     Write-Host '== copying offline model bundle (~600 MB) =='
     $dest = Join-Path $root 'dist\VieNeuTTS\models\bundle'
     New-Item -ItemType Directory -Force $dest | Out-Null
-    robocopy (Join-Path $root 'models\bundle') $dest /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy $bundleSource $dest /E /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+
+    # Check the copy against the source manifest before recording a new one.
+    & $py -c "import sys; from pathlib import Path; from app.download import bundle_ready; sys.exit(0 if bundle_ready(Path(sys.argv[1]), 'fp32') else 'Missing or incomplete copied fp32 model bundle')" $dest
+    if ($LASTEXITCODE -ne 0) { throw "The copied model bundle is incomplete: $dest" }
 
     # A manifest is what lets the app tell a complete bundle from a truncated
     # one; without it a corrupt copy would fail at inference time instead.
