@@ -79,6 +79,8 @@ không có prefix tiếp tục chạy tiếng Việt.
 
 `text` bắt buộc và dài 1–3000 ký tự. Nội dung chỉ gồm khoảng trắng trả `400`. Khi bỏ qua `voice`, ứng dụng dùng `default_voice` trong cài đặt. `stream` mặc định là `true`.
 
+Yêu cầu hợp lệ đầu tiên tới `/api/speech` hoặc `/api/batch` dùng giọng Nhật khởi động một tiến trình tải Kokoro trong nền. Trong khi chờ, hai endpoint trả `503` với `Retry-After: 2`. `/api/status` tiếp tục trả trạng thái và tiến độ qua `japanese`. Gửi lại yêu cầu khi `japanese.state` là `ready`. Nếu lần tải thất bại, yêu cầu tiếng Nhật tiếp theo bắt đầu lượt tải mới. Tệp cấu hình, trọng số và giọng tải về đều được kiểm tra SHA-256 trước khi đưa vào bộ nhớ đệm.
+
 | `stream` | Phản hồi `200 OK` |
 | --- | --- |
 | `true` | `audio/pcm`, mono, PCM signed 16-bit little-endian, 48 kHz. Các header `X-Sample-Rate: 48000`, `X-Channels: 1` và `X-Sample-Format: s16le` mô tả định dạng. Giữ lại byte lẻ ở cuối mỗi chunk mạng để ghép vào chunk tiếp theo. Hủy request để dừng stream. |
@@ -109,6 +111,8 @@ ID chưa tồn tại hoặc đã hết hạn trả `404`. Upload file quá 10 Mi
 ### Đoạn văn bản và mốc thời gian
 
 TXT và SRT dùng UTF-8 và chấp nhận BOM. Preview và batch chia văn bản qua `app/text_proc.py`, giữ chữ viết tắt như `TP.` và bỏ thẻ HTML trong nội dung SRT. DOCX lấy văn bản từ thân tài liệu theo thứ tự xuất hiện, kể cả trong bảng.
+
+Văn bản tiếng Nhật được tách theo dấu `。！？`, kể cả khi các câu viết liền nhau. Câu dài ưu tiên ngắt ở dấu câu, khoảng trắng hoặc ranh giới từ trước khi chia theo giới hạn ký tự. Các mốc thời gian SRT được giữ nguyên.
 
 | Định dạng | Mục trong `segments` | Đơn vị tiến độ |
 | --- | --- | --- |
