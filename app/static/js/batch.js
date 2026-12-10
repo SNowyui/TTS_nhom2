@@ -1,4 +1,4 @@
-import { getApiKey } from './api.js';
+import { getApiKey, retryAfterJapaneseLoad, sleep } from './api.js';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -36,26 +36,6 @@ async function extractErrorMessage(res) {
   } catch {
     return raw;
   }
-}
-
-function sleep(ms, signal) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'));
-      return;
-    }
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      cleanup();
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    const cleanup = () => signal?.removeEventListener('abort', onAbort);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
@@ -380,12 +360,13 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
         formData.append('text', text);
       }
 
-      const createRes = await fetch('/api/batch', {
+      const send = () => fetch('/api/batch', {
         method: 'POST',
         headers: authHeaders(),
         body: formData,
         signal: abortController.signal,
       });
+      const createRes = await retryAfterJapaneseLoad(send, voice, abortController.signal);
 
       if (!createRes.ok) {
         throw new Error(await extractErrorMessage(createRes));
