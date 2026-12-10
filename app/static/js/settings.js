@@ -30,7 +30,12 @@ export function saveSettings(next) {
   }
 }
 
-export function initSettings({ onChange, onOpenApiKeyModal, onServerSettingsLoaded }) {
+export function initSettings({
+  onChange,
+  onOpenApiKeyModal,
+  onServerSettingsLoaded,
+  onPrecisionReloading,
+}) {
   const savePickerEl = document.getElementById('settingSavePicker');
   const autoClearEl = document.getElementById('settingAutoClearErr');
   const rememberTabEl = document.getElementById('settingRememberTab');
@@ -46,12 +51,41 @@ export function initSettings({ onChange, onOpenApiKeyModal, onServerSettingsLoad
   const shutdownBtn = document.getElementById('shutdownAppBtn');
 
   let state = loadSettings();
-  let serverSettings = { default_voice: 'Minh Quân', precision: 'int8' };
+  let serverSettings = { default_voice: 'Thục Đoan', precision: 'fp32' };
+  let runtimeContext = {
+    device: 'cpu',
+    envPrecisionLocked: false,
+    envPrecision: null,
+    lockedReason: null,
+  };
 
   function syncLocalUi() {
-    savePickerEl.checked = state.useSavePicker;
-    autoClearEl.checked = state.autoClearError;
-    rememberTabEl.checked = state.rememberTab;
+    if (savePickerEl) savePickerEl.checked = state.useSavePicker;
+    if (autoClearEl) autoClearEl.checked = state.autoClearError;
+    if (rememberTabEl) rememberTabEl.checked = state.rememberTab;
+  }
+
+  function syncPrecisionLockUi() {
+    if (!precisionEl) return;
+    const locked = Boolean(runtimeContext.envPrecisionLocked || runtimeContext.device === 'cuda');
+    precisionEl.disabled = locked;
+    if (locked && runtimeContext.lockedReason && saveStatusEl) {
+      delete saveStatusEl.dataset.manual;
+      saveStatusEl.textContent = runtimeContext.lockedReason;
+    } else if (!locked && saveStatusEl && !saveStatusEl.dataset.manual) {
+      saveStatusEl.textContent = '';
+    }
+  }
+
+  function notifyReloadFinished(activePrecision) {
+    if (!saveStatusEl) return;
+    if (
+      saveStatusEl.dataset.manual === '1' &&
+      /đang nạp lại mô hình/i.test(saveStatusEl.textContent || '')
+    ) {
+      const p = activePrecision || serverSettings.precision;
+      saveStatusEl.textContent = `Đã lưu '${p}' và nạp lại mô hình hoàn tất.`;
+    }
   }
 
   function updateLocal(patch) {
@@ -64,10 +98,11 @@ export function initSettings({ onChange, onOpenApiKeyModal, onServerSettingsLoad
   function populateDefaultVoices(voices) {
     if (!defaultVoiceEl) return;
     defaultVoiceEl.innerHTML = '';
+    const fallbackVoice = serverSettings.default_voice || 'Thục Đoan';
     if (!voices || !voices.length) {
       const opt = document.createElement('option');
-      opt.textContent = serverSettings.default_voice || 'Minh Quân';
-      opt.value = serverSettings.default_voice || 'Minh Quân';
+      opt.textContent = fallbackVoice;
+      opt.value = fallbackVoice;
       defaultVoiceEl.appendChild(opt);
       defaultVoiceEl.disabled = true;
       return;
@@ -75,11 +110,11 @@ export function initSettings({ onChange, onOpenApiKeyModal, onServerSettingsLoad
     for (const v of voices) {
       const opt = document.createElement('option');
       opt.value = v.id;
-      opt.textContent = v.name || v.id;
+      opt.textContent = v.name || v.label || v.id;
       defaultVoiceEl.appendChild(opt);
     }
-    const chosen = voices.some((v) => v.id === serverSettings.default_voice)
-      ? serverSettings.default_voice
+    const chosen = voices.some((v) => v.id === fallbackVoice)
+      ? fallbackVoice
       : voices[0].id;
     defaultVoiceEl.value = chosen;
     defaultVoiceEl.disabled = false;
@@ -89,34 +124,59 @@ export function initSettings({ onChange, onOpenApiKeyModal, onServerSettingsLoad
     try {
       const data = await fetchServerSettings();
       serverSettings = {
-        default_voice: data.default_voice || 'Minh Quân',
-        precision: data.precision === 'fp32' ? 'fp32' : 'int8',
+        default_voice: data.default_voice || 'Thục Đoan',
+        precision: data.precision === 'int8' ? 'int8' : 'fp32',
       };
-      if (precisionEl) precisionEl.value = serverSettings.precision;
+      if (precisionEl && !runtimeContext.envPrecisionLocked) {
+        precisionEl.value = serverSettings.precision;
+      }
       if (defaultVoiceEl && !defaultVoiceEl.disabled) {
         defaultVoiceEl.value = serverSettings.default_voice;
       }
+      syncPrecisionLockUi();
       if (onServerSettingsLoaded) onServerSettingsLoaded(serverSettings);
     } catch (err) {
-      if (saveStatusEl) saveStatusEl.textContent = err.message;
+      if (saveStatusEl) {
+        saveStatusEl.dataset.manual = '1';
+        saveStatusEl.textContent = err.message;
+      }
     }
   }
 
   saveServerBtn?.addEventListener('click', async () => {
-    saveServerBtn.disabled = true;
-    saveStatusEl.textContent = 'Đang lưu cấu hình…';
+    if (saveServerBtn) saveServerBtn.disabled = true;
+    if (saveStatusEl) {
+      saveStatusEl.dataset.manual = '1';
+      saveStatusEl.textContent = 'Đang lưu cấu hình…';
+    }
     try {
-      const next = await updateServerSettings({
-        default_voice: defaultVoiceEl.value || serverSettings.default_voice,
-        precision: precisionEl.value || 'int8',
-      });
-      serverSettings = next;
-      saveStatusEl.textContent = 'Đã lưu cấu hình thành công.';
+      const payload = {
+        default_voice: defaultVoiceEl?.value || serverSettings.default_voice || 'Thục Đoan',
+        precision: precisionEl?.value || serverSettings.precision || 'fp32',
+      };
+      const next = await updateServerSettings(payload);
+      serverSettings = {
+        default_voice: next.default_voice || payload.default_voice,
+        precision: next.precision === 'int8' ? 'int8' : 'fp32',
+      };
+      if (precisionEl) precisionEl.value = serverSettings.precision;
+      if (saveStatusEl) {
+        saveStatusEl.dataset.manual = '1';
+        saveStatusEl.textContent =
+          next.message ||
+          `Đã lưu cấu hình (giọng mặc định: ${serverSettings.default_voice}, precision: ${serverSettings.precision}).`;
+      }
       if (onServerSettingsLoaded) onServerSettingsLoaded(serverSettings);
+      if (next.reloaded && onPrecisionReloading) {
+        onPrecisionReloading();
+      }
     } catch (err) {
-      saveStatusEl.textContent = err.message;
+      if (saveStatusEl) {
+        saveStatusEl.dataset.manual = '1';
+        saveStatusEl.textContent = err.message;
+      }
     } finally {
-      saveServerBtn.disabled = false;
+      if (saveServerBtn) saveServerBtn.disabled = false;
     }
   });
 
@@ -130,7 +190,8 @@ export function initSettings({ onChange, onOpenApiKeyModal, onServerSettingsLoad
     shutdownBtn.textContent = 'Đang tắt ứng dụng…';
     try {
       await shutdownDesktopApp();
-      document.getElementById('statusText').textContent = 'Ứng dụng đã tắt.';
+      const statusTextEl = document.getElementById('statusText');
+      if (statusTextEl) statusTextEl.textContent = 'Ứng dụng đã tắt.';
     } catch (err) {
       alert(err.message);
       shutdownBtn.disabled = false;
@@ -138,11 +199,17 @@ export function initSettings({ onChange, onOpenApiKeyModal, onServerSettingsLoad
     }
   });
 
-  savePickerEl.addEventListener('change', () => updateLocal({ useSavePicker: savePickerEl.checked }));
-  autoClearEl.addEventListener('change', () => updateLocal({ autoClearError: autoClearEl.checked }));
-  rememberTabEl.addEventListener('change', () => updateLocal({ rememberTab: rememberTabEl.checked }));
+  savePickerEl?.addEventListener('change', () =>
+    updateLocal({ useSavePicker: savePickerEl.checked })
+  );
+  autoClearEl?.addEventListener('change', () =>
+    updateLocal({ autoClearError: autoClearEl.checked })
+  );
+  rememberTabEl?.addEventListener('change', () =>
+    updateLocal({ rememberTab: rememberTabEl.checked })
+  );
 
-  resetBtn.addEventListener('click', () => {
+  resetBtn?.addEventListener('click', () => {
     state = { ...DEFAULTS };
     saveSettings(state);
     syncLocalUi();
@@ -157,8 +224,16 @@ export function initSettings({ onChange, onOpenApiKeyModal, onServerSettingsLoad
     getServerSettings: () => serverSettings,
     populateDefaultVoices,
     reloadServerSettings: loadFromServer,
+    notifyReloadFinished,
     setDesktopMode: (isDesktop) => {
       if (desktopCard) desktopCard.hidden = !isDesktop;
+    },
+    setRuntimeContext: (ctx = {}) => {
+      runtimeContext = { ...runtimeContext, ...ctx };
+      if (precisionEl && runtimeContext.envPrecisionLocked && runtimeContext.envPrecision) {
+        precisionEl.value = runtimeContext.envPrecision;
+      }
+      syncPrecisionLockUi();
     },
   };
 }

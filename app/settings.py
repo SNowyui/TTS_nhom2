@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 log = logging.getLogger("vieneu.app")
-DEFAULT_VOICE = "Minh Quân"
+DEFAULT_VOICE = "Thục Đoan"
 _settings_lock = threading.Lock()
 
 
