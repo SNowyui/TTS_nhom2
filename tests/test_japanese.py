@@ -1,12 +1,15 @@
+import hashlib
 import threading
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 from fastapi import HTTPException
 
-from app import server
+from app import japanese, server
 from app.backend import Backend, Runtime
 from app.japanese import JapaneseRuntime, JapaneseTextError
 
@@ -76,17 +79,49 @@ class JapaneseRuntimeTests(unittest.TestCase):
 
 
 class JapaneseRequestTests(unittest.TestCase):
-    def test_lazy_kokoro_uses_the_vietnamese_cpu_lock(self):
+    def test_first_requests_return_promptly_and_share_one_background_loader(self):
         vietnamese = Runtime(Backend("onnx", "cpu", "fp32", "test"))
+        entered = threading.Event()
+        release = threading.Event()
+
+        def load(runtime):
+            runtime.progress(8, 16)
+            entered.set()
+            if not release.wait(2):
+                raise RuntimeError("request waited for model download")
+
         with (
-            patch.object(server.STATE, "japanese_runtime", None),
-            patch.object(server.STATE, "japanese", {"state": "not_loaded"}),
-            patch.object(JapaneseRuntime, "load") as load,
+            patch.object(server, "STATE", server.State()),
+            patch.object(server, "_ready", return_value=vietnamese),
+            patch.object(JapaneseRuntime, "load", autospec=True, side_effect=load) as loader,
         ):
-            japanese = server._japanese_runtime(vietnamese)
-            self.assertIs(japanese._cpu_lock, vietnamese._guard())
-            self.assertIs(server._japanese_runtime(vietnamese), japanese)
-            load.assert_called_once()
+            server.STATE.japanese["state"] = "not_loaded"
+            try:
+                request = server.SpeechRequest(text="こんにちは", voice="ja:jf_alpha")
+                with self.assertRaises(HTTPException) as speech_error:
+                    server.speech(request)
+                self.assertEqual(speech_error.exception.status_code, 503)
+                self.assertEqual(speech_error.exception.headers["Retry-After"], "2")
+                self.assertTrue(entered.wait(1))
+                with self.assertRaises(HTTPException) as batch_error:
+                    server.create_batch(file=None, text="こんにちは。", voice="ja:jf_alpha", output="wav")
+                self.assertEqual(batch_error.exception.status_code, 503)
+                snapshot = server.status()["japanese"]
+                self.assertEqual(snapshot["download"], {"done": 8, "total": 16})
+                snapshot["download"]["done"] = 0
+                self.assertEqual(server.status()["japanese"]["download"]["done"], 8)
+                loader.assert_called_once()
+            finally:
+                release.set()
+
+            deadline = time.monotonic() + 2
+            while server.status()["japanese"]["state"] == "loading" and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(server.status()["japanese"]["state"], "ready")
+            runtime = server._japanese_runtime(vietnamese)
+            self.assertIs(runtime._cpu_lock, vietnamese._guard())
+            self.assertIs(server._japanese_runtime(vietnamese), runtime)
+            loader.assert_called_once()
 
     def test_invalid_requests_do_not_load_model(self):
         with patch.object(server, "_ready"), patch.object(server, "_japanese_runtime") as load:
@@ -106,6 +141,43 @@ class JapaneseRequestTests(unittest.TestCase):
                 server.create_batch(file=None, text=None, voice="ja:jf_alpha", output="wav")
             self.assertEqual(error.exception.status_code, 400)
             load.assert_not_called()
+
+
+class JapaneseDownloadTests(unittest.TestCase):
+    def test_corrupt_cached_config_is_replaced_only_after_hash_verification(self):
+        good_config = b'{"vocab": {"a": 1}}'
+        config_url, _ = japanese.FILES["config.json"]
+        files = {"config.json": (config_url, hashlib.sha256(good_config).hexdigest())}
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.headers = {}
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(japanese, "FILES", files),
+            patch.object(japanese, "_japanese_g2p"),
+            patch("kokoro_onnx.Kokoro") as engine,
+            patch.object(japanese.requests, "get", return_value=response) as get,
+        ):
+            root = Path(directory)
+            config = root / "config.json"
+            config.write_bytes(b'{"vocab": {}}')
+            runtime = JapaneseRuntime(root, cpu_lock=threading.Lock())
+
+            response.iter_content.return_value = [b'{"vocab": {"b": 2}}']
+            with self.assertRaisesRegex(ValueError, "SHA-256 check failed for config.json"):
+                runtime.load()
+            self.assertEqual(config.read_bytes(), b'{"vocab": {}}')
+            self.assertEqual(list(root.iterdir()), [config])
+            engine.assert_not_called()
+
+            response.iter_content.return_value = [good_config]
+            runtime.load()
+            self.assertEqual(config.read_bytes(), good_config)
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(engine.call_args.kwargs["vocab_config"], str(config))
+
+            runtime.load()
+            self.assertEqual(get.call_count, 2)
 
 
 if __name__ == "__main__":

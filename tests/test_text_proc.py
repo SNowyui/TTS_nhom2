@@ -81,6 +81,21 @@ class TestTextProc(unittest.TestCase):
             all(len(chunk) <= 50 for chunk in chunks)
         )
 
+    def test_japanese_sentences_preserve_punctuation_and_quotes(self):
+        self.assertEqual(
+            split_sentences("今日は晴れです。『本当！？』いいですね！"),
+            ["今日は晴れです。", "『本当！？』", "いいですね！"],
+        )
+        text = "今日はいい天気です。" * 18 + "よろしくお願いします！" * 17
+        chunks = chunk_text(text)
+        self.assertEqual("".join(chunks), text)
+        self.assertTrue(all(len(chunk) <= 250 and chunk[-1] in "。！" for chunk in chunks))
+
+    def test_japanese_long_sentence_uses_clause_and_word_boundaries(self):
+        self.assertEqual(chunk_text("来週また連絡します、明日は休みです。", 11),
+                         ["来週また連絡します、", "明日は休みです。"])
+        self.assertEqual(chunk_text("東京に行きます", 3), ["東京に", "行き", "ます"])
+
     # 8. Kiểm tra văn bản rỗng
     def test_empty_text(self):
         self.assertEqual(normalize_text(""), "")
