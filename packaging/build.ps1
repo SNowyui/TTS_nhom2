@@ -81,8 +81,12 @@ $iscc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($iscc) {
-    & $iscc "/DSourceDir=$root\dist\VieNeuTTS" "/DOutBase=VieNeuTTS-Setup-1.0.0$suffix" packaging\installer.iss | Select-Object -Last 3
+    $installerBase = "VieNeuTTS-Setup-1.0.0$suffix"
+    & $iscc "/DSourceDir=$root\dist\VieNeuTTS" "/DOutBase=$installerBase" packaging\installer.iss | Select-Object -Last 3
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+    $installer = Get-Item -LiteralPath (Join-Path $root "release\$installerBase.exe")
+    $installerMiB = [math]::Round($installer.Length / 1MB, 2)
+    Write-Host "== installer: release\$($installer.Name) ($installerMiB MiB) =="
 } else {
     Write-Warning 'Inno Setup not found - skipping installer, zip only (see packaging\installer.iss)'
 }

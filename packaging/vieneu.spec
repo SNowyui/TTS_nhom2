@@ -5,7 +5,12 @@ CPU build: ONNX Runtime only, no torch/transformers. The model bundle is copied
 next to the executable after the build (see build.ps1) so rebuilds stay fast and
 the same weights can be reused.
 """
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, copy_metadata
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_delvewheel_libs_directory,
+    collect_dynamic_libs,
+    copy_metadata,
+)
 
 import os
 
@@ -31,6 +36,8 @@ binaries = [
     *collect_dynamic_libs("fugashi"),
     *collect_dynamic_libs("espeakng_loader"),
 ]
+# Windows wheels keep the MeCab DLL in fugashi.libs next to the package.
+datas, binaries = collect_delvewheel_libs_directory("fugashi", datas=datas, binaries=binaries)
 
 hiddenimports = [
     "vieneu",
