@@ -192,7 +192,7 @@ def main() -> None:
         check_japanese_dependencies()
         return
 
-    from app.server import API_KEY, DATA, MODE, app
+    from app.server import DATA, MODE, app
 
     url = f"http://{args.host}:{args.port}"
     open_browser = MODE == "desktop" and not args.no_browser
@@ -212,9 +212,6 @@ def main() -> None:
         print(f"[vieneu] Effective CPU precision: {_precision()} (saved: {settings.precision}).", file=sys.stderr)
     model_dir = resolve_model_dir(args.model_dir, DATA, settings.precision)
     os.environ.setdefault("VIENEU_PRECISION", settings.precision)
-
-    if MODE == "server" and not API_KEY:
-        print("[vieneu] WARNING: server mode is running without API key authentication (VIENEU_API_KEY is empty).", file=sys.stderr)
 
     if model_dir is not None:
         # Everything the engine opens is on disk, so a Hub call would only add a
