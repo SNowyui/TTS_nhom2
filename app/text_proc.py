@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from bisect import bisect_right
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -16,6 +17,9 @@ ABBREVIATIONS = (
     "Mrs.",
     "Dr.",
 )
+SENTENCE_BOUNDARY = re.compile(r'(?P<japanese>[。！？]+[」』）】〕〉》”’]*)\s*|(?<=[.!?])\s+')
+JAPANESE_TEXT = re.compile(r"[ぁ-ヿ㐀-鿿]")
+CLAUSE_BOUNDARY = re.compile(r"[、，；：]+|\s+")
 
 
 def normalize_text(text: str) -> str:
@@ -40,7 +44,7 @@ def normalize_text(text: str) -> str:
 
 
 def split_sentences(text: str) -> list[str]:
-    """Tách văn bản tiếng Việt thành từng câu."""
+    """Tách câu tiếng Việt và tiếng Nhật, giữ dấu kết câu."""
 
     text = normalize_text(text)
 
@@ -67,14 +71,63 @@ def split_sentences(text: str) -> list[str]:
         text,
     )
 
-    # Tách câu
-    sentences = re.split(r"(?<=[.!?])\s+", text)
+    sentences = []
+    start = 0
+    for match in SENTENCE_BOUNDARY.finditer(text):
+        end = match.end("japanese") if match["japanese"] else match.start()
+        sentences.append(text[start:end])
+        start = match.end()
+    sentences.append(text[start:])
 
     return [
         sentence.replace(marker, ".").strip()
         for sentence in sentences
         if sentence.strip()
     ]
+
+
+def _japanese_word_ends(sentence: str) -> list[int]:
+    try:
+        from .japanese import japanese_tagger
+
+        tokens = japanese_tagger()(sentence)
+    except (ImportError, RuntimeError):
+        # Preview also works on installations without the optional dictionary.
+        return []
+    ends = []
+    offset = 0
+    for token in tokens:
+        start = sentence.find(token.surface, offset)
+        if start < 0:
+            break
+        offset = start + len(token.surface)
+        ends.append(offset)
+    return ends
+
+
+def _chunk_japanese_sentence(sentence: str, limit: int):
+    clause_ends = [match.end() for match in CLAUSE_BOUNDARY.finditer(sentence)]
+    word_ends = None
+    start = 0
+    while len(sentence) - start > limit:
+        end = start + limit
+        i = bisect_right(clause_ends, end) - 1
+        if i >= 0 and clause_ends[i] > start:
+            end = clause_ends[i]
+        else:
+            if word_ends is None:
+                word_ends = _japanese_word_ends(sentence)
+            i = bisect_right(word_ends, end) - 1
+            if i >= 0 and word_ends[i] > start:
+                end = word_ends[i]
+        chunk = sentence[start:end].strip()
+        if chunk:
+            yield chunk
+        start = end
+    if tail := sentence[start:].strip():
+        yield tail
+
+
 def chunk_text(
     text: str,
     max_chars: int = 250
@@ -86,8 +139,13 @@ def chunk_text(
 
     chunks = []
     current = ""
+    text = normalize_text(text)
+    offset = 0
 
     for sentence in split_sentences(text):
+        position = text.index(sentence, offset)
+        gap = text[offset:position]
+        offset = position + len(sentence)
 
         # Nếu câu quá dài, chia theo từng từ
         if len(sentence) > max_chars:
@@ -95,6 +153,10 @@ def chunk_text(
             if current:
                 chunks.append(current)
                 current = ""
+
+            if JAPANESE_TEXT.search(sentence):
+                chunks.extend(_chunk_japanese_sentence(sentence, max_chars))
+                continue
 
             for word in sentence.split():
 
@@ -120,7 +182,7 @@ def chunk_text(
 
         # Nếu câu không vượt quá giới hạn
         else:
-            combined = f"{current} {sentence}".strip()
+            combined = f"{current}{gap}{sentence}".strip()
 
             if len(combined) <= max_chars:
                 current = combined

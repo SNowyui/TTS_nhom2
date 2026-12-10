@@ -177,6 +177,7 @@ class State:
         self.japanese = _japanese_status()
         self.japanese_runtime: JapaneseRuntime | None = None
         self.japanese_lock = threading.Lock()
+        self.japanese_stop = threading.Event()
 
 
 STATE = State()
@@ -298,33 +299,56 @@ def _set_download(info: dict) -> None:
         STATE.download = info
 
 
-def _set_japanese_download(done: int, total: int) -> None:
-    STATE.japanese["download"] = {"done": done, "total": total}
+def _load_japanese(vietnamese_runtime: Runtime, stop: threading.Event) -> None:
+    def update_download(done: int, total: int) -> None:
+        with STATE.japanese_lock:
+            if not stop.is_set():
+                STATE.japanese["download"] = {"done": done, "total": total}
+
+    runtime = JapaneseRuntime(
+        DATA / "models" / "ja",
+        cpu_lock=vietnamese_runtime.cpu_lock,
+        progress=update_download,
+        stop=stop,
+    )
+    try:
+        runtime.load()
+    except Exception as exc:
+        with STATE.japanese_lock:
+            if not stop.is_set():
+                STATE.japanese.update(state="error", error=f"{type(exc).__name__}: {exc}")
+        if not stop.is_set():
+            log.exception("Japanese model load failed")
+    else:
+        with STATE.japanese_lock:
+            if not stop.is_set():
+                STATE.japanese_runtime = runtime
+                STATE.japanese.update(state="ready", error=None)
+                return
+    runtime.close()
 
 
 def _japanese_runtime(vietnamese_runtime: Runtime) -> JapaneseRuntime:
-    """Load Kokoro on the first Japanese request, without delaying Vietnamese startup."""
+    """Start one background loader and let callers retry while it runs."""
     with STATE.japanese_lock:
-        if STATE.japanese["state"] == "disabled":
+        state = STATE.japanese["state"]
+        if state == "disabled":
             raise HTTPException(503, SETUP_HINT)
+        if STATE.japanese_stop.is_set():
+            raise HTTPException(503, "Japanese model is shutting down")
         if STATE.japanese_runtime is not None:
             return STATE.japanese_runtime
-        STATE.japanese = {"state": "loading", "error": None, "download": {"done": 0, "total": 0}}
-        runtime = JapaneseRuntime(
-            DATA / "models" / "ja",
-            cpu_lock=vietnamese_runtime.cpu_lock,
-            progress=_set_japanese_download,
-        )
-        try:
-            runtime.load()
-        except Exception as exc:
-            STATE.japanese = {"state": "error", "error": f"{type(exc).__name__}: {exc}", "download": STATE.japanese["download"]}
-            runtime.close()
-            log.exception("Japanese model load failed")
-            raise HTTPException(503, f"Japanese model could not be loaded: {exc}") from exc
-        STATE.japanese_runtime = runtime
-        STATE.japanese = {"state": "ready", "error": None, "download": STATE.japanese["download"]}
-        return runtime
+        previous_error = STATE.japanese.get("error")
+        if state != "loading":
+            worker = threading.Thread(
+                target=_load_japanese, args=(vietnamese_runtime, STATE.japanese_stop), daemon=True,
+            )
+            worker.start()
+            STATE.japanese = {"state": "loading", "error": None, "download": {"done": 0, "total": 0}}
+    detail = "Japanese model is loading. Check /api/status and try again when it is ready."
+    if previous_error:
+        detail = f"{detail} Previous attempt: {previous_error}"
+    raise HTTPException(503, detail, headers={"Retry-After": "2"})
 
 
 def _load(prefer: str, model_dir: Path | None, stop: threading.Event | None = None) -> None:
@@ -392,8 +416,10 @@ async def lifespan(app: FastAPI):
     with STATE.lock:
         STATE.state, STATE.runtime, STATE.error = "loading", None, None
         STATE.backend, STATE.gpu_name = None, ""
-    STATE.japanese_runtime = None
-    STATE.japanese = _japanese_status()
+    with STATE.japanese_lock:
+        STATE.japanese_stop = threading.Event()
+        STATE.japanese_runtime = None
+        STATE.japanese = _japanese_status()
     threading.Thread(target=_load, args=(prefer, model_dir, stop_loading), daemon=True).start()
     try:
         yield
@@ -401,13 +427,17 @@ async def lifespan(app: FastAPI):
         with STATE.lock:
             stop_loading.set()
             runtime = STATE.runtime
+        with STATE.japanese_lock:
+            STATE.japanese_stop.set()
+            japanese_runtime = STATE.japanese_runtime
+            STATE.japanese_runtime = None
         stop_cleanup.set()
         await cleanup
         await asyncio.to_thread(batches.close)
         if runtime is not None:
             await asyncio.to_thread(runtime.close)
-        if STATE.japanese_runtime is not None:
-            await asyncio.to_thread(STATE.japanese_runtime.close)
+        if japanese_runtime is not None:
+            await asyncio.to_thread(japanese_runtime.close)
 
 
 app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan)
@@ -429,7 +459,7 @@ app.add_middleware(
     allow_origins=CORS_ORIGINS,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Key"],
-    expose_headers=["X-Sample-Rate", "X-Channels", "X-Sample-Format"],
+    expose_headers=["X-Sample-Rate", "X-Channels", "X-Sample-Format", "Retry-After"],
 )
 
 VOICE_ERROR_STATUS = {
@@ -492,6 +522,8 @@ def index():
 def status():
     b = STATE.backend
     rt = STATE.runtime
+    with STATE.japanese_lock:
+        japanese = {**STATE.japanese, "download": STATE.japanese["download"].copy()}
     return {
         "mode": MODE,
         "state": STATE.state,
@@ -506,14 +538,16 @@ def status():
         "error": STATE.error,
         "voice_library_error": rt.voice_library_error if rt else None,
         "download": STATE.download,
-        "japanese": STATE.japanese,
+        "japanese": japanese,
     }
 
 
 @app.get("/api/voices")
 def voices():
     voices = [dict(voice, lang="vi") for voice in _ready().voices()]
-    if STATE.japanese["state"] != "disabled":
+    with STATE.japanese_lock:
+        japanese_enabled = STATE.japanese["state"] != "disabled"
+    if japanese_enabled:
         voices += [voice.copy() for voice in JAPANESE_VOICES]
     return {"voices": voices}
 
