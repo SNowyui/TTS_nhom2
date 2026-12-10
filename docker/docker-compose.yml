@@ -3,8 +3,6 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.cpu
-    # The entrypoint prepares existing mounts, then runs the app unprivileged.
-    user: "0:0"
     environment:
       VIENEU_MODE: server
       VIENEU_DATA_DIR: /app/data
