@@ -19,9 +19,17 @@ datas = [
     *collect_data_files("vieneu"),          # preset voice assets, samples
     *collect_data_files("sea_g2p"),         # sea_g2p.bin dictionary
     *copy_metadata("vieneu"),
+    *collect_data_files("unidic_lite"),     # MeCab dictionary
+    *collect_data_files("misaki", includes=["data/ja_words.txt"]),
+    *collect_data_files("kokoro_onnx"),
+    *collect_data_files("espeakng_loader"),
+    *copy_metadata("kokoro-onnx"),
+    *copy_metadata("phonemizer", recursive=True),
 ]
 binaries = [
     *collect_dynamic_libs("sea_g2p"),       # sea_g2p_rs.pyd (Rust extension)
+    *collect_dynamic_libs("fugashi"),
+    *collect_dynamic_libs("espeakng_loader"),
 ]
 
 hiddenimports = [

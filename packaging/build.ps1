@@ -34,6 +34,10 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path 'dist\VieNeuTTS\VieNeuTTS.exe' -Path
     throw 'PyInstaller did not produce dist\VieNeuTTS\VieNeuTTS.exe'
 }
 
+Write-Host '== checking Japanese runtime dependencies =='
+& '.\dist\VieNeuTTS\VieNeuTTS.exe' --check-japanese
+if ($LASTEXITCODE -ne 0) { throw 'The packaged Japanese runtime is incomplete' }
+
 $staticSource = Join-Path $root 'app\static'
 $staticBundle = Join-Path $root 'dist\VieNeuTTS\_internal\app\static'
 foreach ($asset in (Get-ChildItem -LiteralPath $staticSource -Recurse -File)) {
