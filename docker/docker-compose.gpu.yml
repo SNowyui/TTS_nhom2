@@ -7,6 +7,9 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.gpu
 
+    # The entrypoint prepares existing mounts, then runs the app unprivileged.
+    user: "0:0"
+
     environment:
       VIENEU_MODE: server
       VIENEU_BACKEND_MODE: gpu
