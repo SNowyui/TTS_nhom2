@@ -30,13 +30,13 @@ from app.settings import read_settings
 FROZEN = getattr(sys, "frozen", False)
 
 
-def _precision() -> str:
+def _precision(default: str = "fp32") -> str:
     """Same fallback as the backend: anything unknown means fp32."""
-    value = os.environ.get("VIENEU_PRECISION", "fp32").strip().lower()
+    value = os.environ.get("VIENEU_PRECISION", default).strip().lower()
     return value if value in ("fp32", "int8") else "fp32"
 
 
-def bundled_model_dir(root: Path | None = None) -> Path | None:
+def bundled_model_dir(root: Path | None = None, *, precision: str | None = None) -> Path | None:
     """models/bundle next to the executable, but only if it is usable.
 
     A thin install ships without weights and a half-finished copy is not an
@@ -48,7 +48,47 @@ def bundled_model_dir(root: Path | None = None) -> Path | None:
             return None
         root = Path(sys.executable).parent
     candidate = Path(root) / "models" / "bundle"
-    return candidate if bundle_ready(candidate, _precision()) else None
+    return candidate if bundle_ready(candidate, precision or _precision()) else None
+
+
+def resolve_model_dir(configured: str | None, data_dir: Path, saved_precision: str) -> Path | None:
+    if configured:
+        return Path(configured)
+    if not FROZEN:
+        return None
+
+    requested = _precision(saved_precision)
+    bundled = bundled_model_dir(precision=requested)
+    if bundled is not None:
+        return bundled
+
+    cached = data_dir / "models" / "bundle"
+    if bundle_ready(cached, requested):
+        return cached
+
+    # Full installers can keep working offline if a saved preference points
+    # to weights that are absent. Explicit environment overrides still win.
+    if "VIENEU_PRECISION" not in os.environ and requested != "fp32":
+        bundled = bundled_model_dir(precision="fp32")
+        if bundled is not None:
+            os.environ["VIENEU_PRECISION"] = "fp32"
+            print(f"[vieneu] {requested} weights are unavailable locally; using the installed fp32 bundle.", file=sys.stderr)
+            return bundled
+    return None
+
+
+def check_japanese_dependencies() -> None:
+    from importlib.metadata import version
+
+    from kokoro_onnx.tokenizer import Tokenizer
+
+    from app.japanese import _japanese_g2p, japanese_installed
+
+    if not japanese_installed() or not _japanese_g2p().tagger("こんにちは。"):
+        raise RuntimeError("Japanese text processing dependencies are incomplete")
+    version("kokoro-onnx")
+    Tokenizer()
+    print("[vieneu] Japanese engine and dictionary are available.")
 
 
 def already_running(host: str, port: int, timeout: float = 1.5) -> bool:
@@ -140,10 +180,16 @@ def main() -> None:
                            help="run the server in the background")
     lifecycle.add_argument("--stop", action="store_true",
                            help="stop a background server")
+    lifecycle.add_argument("--check-japanese", action="store_true",
+                           help="verify Japanese runtime dependencies without downloading models")
     args = p.parse_args()
 
     if args.stop:
         stop_background(args.host, args.port)
+        return
+
+    if args.check_japanese:
+        check_japanese_dependencies()
         return
 
     from app.server import DATA, MODE, app
@@ -161,13 +207,11 @@ def main() -> None:
         start_background(args.host, args.port, DATA)
         return
 
-    os.environ.setdefault("VIENEU_PRECISION", read_settings(DATA).precision)
-    model_dir = Path(args.model_dir) if args.model_dir else bundled_model_dir()
-
-    if model_dir is None and FROZEN:
-        cached = DATA / "models" / "bundle"
-        if bundle_ready(cached, _precision()):
-            model_dir = cached
+    settings = read_settings(DATA)
+    if "VIENEU_PRECISION" in os.environ and _precision() != settings.precision:
+        print(f"[vieneu] Effective CPU precision: {_precision()} (saved: {settings.precision}).", file=sys.stderr)
+    model_dir = resolve_model_dir(args.model_dir, DATA, settings.precision)
+    os.environ.setdefault("VIENEU_PRECISION", settings.precision)
 
     if model_dir is not None:
         # Everything the engine opens is on disk, so a Hub call would only add a
@@ -204,6 +248,6 @@ if __name__ == "__main__":
 
         traceback.print_exc()
         print(f"\n[vieneu] failed to start: {exc}")
-        if FROZEN and sys.stdin is not None and sys.stdin.isatty():
+        if FROZEN and "--check-japanese" not in sys.argv and sys.stdin is not None and sys.stdin.isatty():
             input("Press Enter to close…")
         raise

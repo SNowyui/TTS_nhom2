@@ -5,7 +5,12 @@ CPU build: ONNX Runtime only, no torch/transformers. The model bundle is copied
 next to the executable after the build (see build.ps1) so rebuilds stay fast and
 the same weights can be reused.
 """
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, copy_metadata
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_delvewheel_libs_directory,
+    collect_dynamic_libs,
+    copy_metadata,
+)
 
 import os
 
@@ -19,10 +24,20 @@ datas = [
     *collect_data_files("vieneu"),          # preset voice assets, samples
     *collect_data_files("sea_g2p"),         # sea_g2p.bin dictionary
     *copy_metadata("vieneu"),
+    *collect_data_files("unidic_lite"),     # MeCab dictionary
+    *collect_data_files("misaki", includes=["data/ja_words.txt"]),
+    *collect_data_files("kokoro_onnx"),
+    *collect_data_files("espeakng_loader"),
+    *copy_metadata("kokoro-onnx"),
+    *copy_metadata("phonemizer", recursive=True),
 ]
 binaries = [
     *collect_dynamic_libs("sea_g2p"),       # sea_g2p_rs.pyd (Rust extension)
+    *collect_dynamic_libs("fugashi"),
+    *collect_dynamic_libs("espeakng_loader"),
 ]
+# Windows wheels keep the MeCab DLL in fugashi.libs next to the package.
+datas, binaries = collect_delvewheel_libs_directory("fugashi", datas=datas, binaries=binaries)
 
 hiddenimports = [
     "vieneu",

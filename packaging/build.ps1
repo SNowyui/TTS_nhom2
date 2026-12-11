@@ -34,6 +34,10 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path 'dist\VieNeuTTS\VieNeuTTS.exe' -Path
     throw 'PyInstaller did not produce dist\VieNeuTTS\VieNeuTTS.exe'
 }
 
+Write-Host '== checking Japanese runtime dependencies =='
+& '.\dist\VieNeuTTS\VieNeuTTS.exe' --check-japanese
+if ($LASTEXITCODE -ne 0) { throw 'The packaged Japanese runtime is incomplete' }
+
 $staticSource = Join-Path $root 'app\static'
 $staticBundle = Join-Path $root 'dist\VieNeuTTS\_internal\app\static'
 foreach ($asset in (Get-ChildItem -LiteralPath $staticSource -Recurse -File)) {
@@ -77,8 +81,12 @@ $iscc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($iscc) {
-    & $iscc "/DSourceDir=$root\dist\VieNeuTTS" "/DOutBase=VieNeuTTS-Setup-1.0.0$suffix" packaging\installer.iss | Select-Object -Last 3
+    $installerBase = "VieNeuTTS-Setup-1.0.0$suffix"
+    & $iscc "/DSourceDir=$root\dist\VieNeuTTS" "/DOutBase=$installerBase" packaging\installer.iss | Select-Object -Last 3
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+    $installer = Get-Item -LiteralPath (Join-Path $root "release\$installerBase.exe")
+    $installerMiB = [math]::Round($installer.Length / 1MB, 2)
+    Write-Host "== installer: release\$($installer.Name) ($installerMiB MiB) =="
 } else {
     Write-Warning 'Inno Setup not found - skipping installer, zip only (see packaging\installer.iss)'
 }
