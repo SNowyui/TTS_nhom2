@@ -38,6 +38,33 @@ function friendlyNetworkError(err) {
   return err instanceof Error ? err : new Error(msg || 'Đã xảy ra lỗi không xác định.');
 }
 
+function formatDetailValue(detail, fallback) {
+  if (!detail) return fallback;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail.map((item) => {
+      if (typeof item === 'string') return item;
+      if (item && typeof item === 'object') {
+        const loc = Array.isArray(item.loc) ? item.loc.slice(1).join('.') : '';
+        const msg = item.msg || item.message || JSON.stringify(item);
+        return loc ? `${loc}: ${msg}` : msg;
+      }
+      return String(item);
+    });
+    return parts.filter(Boolean).join('; ') || fallback;
+  }
+  if (typeof detail === 'object') {
+    if (typeof detail.message === 'string') return detail.message;
+    if (typeof detail.error === 'string') return detail.error;
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return fallback;
+    }
+  }
+  return String(detail);
+}
+
 async function apiFetch(url, options = {}) {
   let res;
   try {
@@ -60,8 +87,21 @@ async function apiFetch(url, options = {}) {
 }
 
 async function readErrorDetail(res, fallback) {
-  const detail = await res.json().catch(() => null);
-  return (detail && detail.detail) || fallback || `Lỗi máy chủ (${res.status})`;
+  const defaultMsg = fallback || `Lỗi máy chủ (${res.status})`;
+  const rawText = await res.text().catch(() => '');
+  if (!rawText) return defaultMsg;
+
+  try {
+    const parsed = JSON.parse(rawText);
+    if (parsed && typeof parsed === 'object') {
+      if ('detail' in parsed) return formatDetailValue(parsed.detail, defaultMsg);
+      if ('error' in parsed) return formatDetailValue(parsed.error, defaultMsg);
+      if ('message' in parsed) return formatDetailValue(parsed.message, defaultMsg);
+    }
+    return rawText;
+  } catch {
+    return rawText;
+  }
 }
 
 export async function fetchStatus() {
@@ -90,10 +130,15 @@ export async function requestSpeech({ text, voice, stream, signal }) {
   return res;
 }
 
-export async function cloneVoice({ name, file }) {
+export async function cloneVoice(arg1, arg2) {
+  const isObj = arg1 && typeof arg1 === 'object' && !('name' in arg1 && arg2 instanceof File);
+  const name = isObj ? arg1.name : arg1;
+  const file = isObj ? arg1.file : arg2;
+
   const form = new FormData();
   form.append('name', name);
-  form.append('audio', file);
+  if (file) form.append('audio', file);
+
   const res = await apiFetch('/api/voices', { method: 'POST', body: form });
   if (!res.ok) {
     throw new Error(await readErrorDetail(res, `Nhân bản giọng thất bại (${res.status})`));

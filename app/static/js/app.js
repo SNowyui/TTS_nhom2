@@ -44,7 +44,7 @@ let loadedVoices = [];
 let modelReady = false;
 let activeAbort = null;
 let playing = false;
-let preferredDefaultVoice = 'Minh Quân';
+let preferredDefaultVoice = 'Thục Đoan';
 
 function updateCounter() {
   if ($('count') && textEl) {
@@ -121,10 +121,17 @@ const settings = initSettings({
   onChange: () => {},
   onOpenApiKeyModal: () => openApiKeyModal(),
   onServerSettingsLoaded: (srv) => {
-    preferredDefaultVoice = srv?.default_voice || 'Minh Quân';
+    preferredDefaultVoice = srv?.default_voice || 'Thục Đoan';
     if (loadedVoices.length) {
       applyVoices(loadedVoices);
     }
+  },
+  onPrecisionReloading: () => {
+    modelReady = false;
+    syncButtons();
+    if (statusDot) statusDot.className = 'dot loading';
+    if (statusText) statusText.textContent = 'Đang nạp lại mô hình…';
+    pollStatus();
   },
 });
 
@@ -188,6 +195,23 @@ function showError(msg) {
   if (!bannerError) return;
   bannerError.textContent = msg;
   bannerError.classList.add('visible');
+}
+
+function formatError(err) {
+  if (!err) return 'Đã xảy ra lỗi không xác định.';
+  if (typeof err === 'string') return err;
+  if (typeof err.message === 'string' && err.message && err.message !== '[object Object]') {
+    return err.message;
+  }
+  if (typeof err.detail === 'string') return err.detail;
+  if (Array.isArray(err.detail)) {
+    return err.detail.map((item) => item?.msg || JSON.stringify(item)).join('; ');
+  }
+  try {
+    const json = JSON.stringify(err);
+    if (json && json !== '{}') return json;
+  } catch {}
+  return String(err);
 }
 
 function hideError() {
@@ -258,6 +282,12 @@ async function pollStatus() {
   try {
     const st = await fetchStatus();
     settings?.setDesktopMode?.(st.mode === 'desktop');
+    settings?.setRuntimeContext?.({
+      device: st.device,
+      envPrecisionLocked: Boolean(st.env_precision_locked),
+      envPrecision: st.env_precision || null,
+      lockedReason: st.precision_locked_reason || null,
+    });
 
     const ja = st.japanese;
     const dl = ja?.state === 'loading'
@@ -283,6 +313,8 @@ async function pollStatus() {
     }
 
     if (st.state === 'loading') {
+      modelReady = false;
+      syncButtons();
       if (statusDot) statusDot.className = 'dot loading';
       if (statusText) {
         statusText.textContent = dl.active
@@ -294,6 +326,8 @@ async function pollStatus() {
     }
 
     if (st.state === 'error') {
+      modelReady = false;
+      syncButtons();
       if (statusDot) statusDot.className = 'dot error';
       if (statusText) statusText.textContent = 'Lỗi nạp mô hình';
       const rawErr = String(st.error || '');
@@ -313,15 +347,17 @@ async function pollStatus() {
     // Sẵn sàng
     const firstReady = !modelReady;
     modelReady = true;
+    syncButtons();
     if (statusDot) statusDot.className = 'dot ready';
     if (statusText) {
-      statusText.textContent = `Sẵn sàng (${st.device || 'cpu'} · ${st.precision || 'int8'})`;
+      statusText.textContent = `Sẵn sàng (${st.device || 'cpu'} · ${st.precision || 'fp32'})`;
     }
     if ($('footDetail')) {
       $('footDetail').textContent = `${st.engine || 'VieNeu'} · ${st.voices || 0} giọng`;
     }
     if (firstReady && settings?.get?.().autoClearError) hideError();
     if (firstReady || !loadedVoices.length) await loadVoices();
+    settings?.notifyReloadFinished?.(st.precision);
     pollHandle = setTimeout(pollStatus, 1500);
   } catch (err) {
     modelReady = false;
@@ -423,7 +459,9 @@ async function saveWav() {
     await downloadWavBlob(blob, name, settings?.get?.().useSavePicker ?? true);
     if (playerLabel) playerLabel.textContent = `Đã lưu ${name}`;
   } catch (err) {
-    if (err.name !== 'AbortError') {
+    if (err?.name === 'AbortError') {
+      if (playerLabel) playerLabel.textContent = 'Đã hủy xuất WAV';
+    } else {
       showError(err.message);
       if (playerLabel) playerLabel.textContent = 'Lỗi xuất WAV';
     }
@@ -461,7 +499,7 @@ $('cloneBtn')?.addEventListener('click', async () => {
     if (st) st.textContent = `Đã thêm giọng "${name}".`;
     await loadVoices();
   } catch (err) {
-    if (st) st.textContent = err.message;
+    if (st) st.textContent = formatError(err);
   } finally {
     syncButtons();
   }

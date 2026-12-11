@@ -57,7 +57,7 @@ from .batch import (
     Document,
     parse_document,
 )
-from .download import ensure_models
+from .download import bundle_ready, ensure_models
 from .japanese import (
     JAPANESE_VOICES,
     SETUP_HINT,
@@ -77,6 +77,9 @@ STREAM_POLL_SECONDS = 0.015
 MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
 VOICE_MULTIPART_OVERHEAD_BYTES = 64 * 1024
 UPLOAD_TOO_LARGE = "audio upload is too large"
+
+ENV_PRECISION = os.environ.get("VIENEU_PRECISION", "").strip().lower()
+ENV_PRECISION_LOCKED = ENV_PRECISION in {"fp32", "int8"}
 
 
 class MultipartUploadRoute(APIRoute):
@@ -327,11 +330,20 @@ def _japanese_runtime(vietnamese_runtime: Runtime) -> JapaneseRuntime:
         return runtime
 
 
+def _offline_missing_precision(precision: str, model_dir: Path | None) -> bool:
+    if model_dir is None or not getattr(sys, "frozen", False):
+        return False
+    try:
+        return not bundle_ready(model_dir, precision)
+    except Exception:
+        return True
+
+
 def _load(prefer: str, model_dir: Path | None, stop: threading.Event | None = None) -> None:
     runtime = None
     try:
         backend = detect_backend(prefer)
-        if backend.device == "cpu" and "VIENEU_PRECISION" not in os.environ:
+        if backend.device == "cpu" and not ENV_PRECISION_LOCKED:
             backend = replace(backend, precision=read_settings(DATA).precision)
         if backend.device == "cuda":
             from .backend import probe_gpu
@@ -365,6 +377,24 @@ def _load(prefer: str, model_dir: Path | None, stop: threading.Event | None = No
     finally:
         if runtime is not None and STATE.runtime is not runtime:
             runtime.close()
+
+
+def _reload_runtime_async(prefer: str, model_dir: Path | None) -> None:
+    def _worker() -> None:
+        old_runtime = None
+        with STATE.lock:
+            old_runtime = STATE.runtime
+            STATE.state = "loading"
+            STATE.runtime = None
+            STATE.error = None
+        if old_runtime is not None:
+            try:
+                old_runtime.close()
+            except Exception:
+                pass
+        _load(prefer, model_dir, None)
+
+    threading.Thread(target=_worker, name="runtime-reload", daemon=True).start()
 
 
 async def _expire_batches(batches: BatchManager, stop: asyncio.Event) -> None:
@@ -492,6 +522,16 @@ def index():
 def status():
     b = STATE.backend
     rt = STATE.runtime
+    is_gpu = bool(b and b.device == "cuda")
+    missing_int8 = _offline_missing_precision("int8", app.state.model_dir)
+    lock_reason = None
+    if ENV_PRECISION_LOCKED:
+        lock_reason = f"Đang bị cố định bởi biến môi trường VIENEU_PRECISION={ENV_PRECISION}."
+    elif is_gpu:
+        lock_reason = "Đang chạy GPU (CUDA) nên độ chính xác cố định bf16/fp16."
+    elif missing_int8:
+        lock_reason = "Bản cài đặt offline hiện tại chưa có gói trọng số int8 cục bộ."
+
     return {
         "mode": MODE,
         "state": STATE.state,
@@ -507,6 +547,9 @@ def status():
         "voice_library_error": rt.voice_library_error if rt else None,
         "download": STATE.download,
         "japanese": STATE.japanese,
+        "env_precision_locked": ENV_PRECISION_LOCKED,
+        "env_precision": ENV_PRECISION if ENV_PRECISION_LOCKED else None,
+        "precision_locked_reason": lock_reason,
     }
 
 
@@ -707,10 +750,38 @@ def get_settings():
     return read_settings(DATA)
 
 
-@app.put("/api/settings", response_model=Settings)
+@app.put("/api/settings")
 def put_settings(settings: Settings):
+    prev = read_settings(DATA)
+    if ENV_PRECISION_LOCKED and settings.precision != prev.precision:
+        settings = replace(settings, precision=ENV_PRECISION)
+
+    if _offline_missing_precision(settings.precision, app.state.model_dir):
+        raise HTTPException(
+            400,
+            f"Bản cài đặt offline chưa có gói trọng số '{settings.precision}' cục bộ; giữ nguyên '{prev.precision}'.",
+        )
+
     write_settings(DATA, settings)
-    return settings
+
+    b = STATE.backend
+    reloaded = False
+    message = "Đã lưu cấu hình."
+
+    if b and b.device == "cpu" and not ENV_PRECISION_LOCKED and settings.precision != prev.precision:
+        _reload_runtime_async(app.state.prefer, app.state.model_dir)
+        reloaded = True
+        message = f"Đã lưu '{settings.precision}' và đang nạp lại mô hình trên CPU…"
+    elif ENV_PRECISION_LOCKED:
+        message = f"Đã lưu cấu hình. Lưu ý: VIENEU_PRECISION={ENV_PRECISION} đang ghi đè precision."
+    elif b and b.device == "cuda":
+        message = "Đã lưu giọng mặc định. Trên GPU, mô hình chạy bf16/fp16."
+
+    return {
+        **settings.model_dump(),
+        "reloaded": reloaded,
+        "message": message,
+    }
 
 
 @app.post("/api/shutdown", status_code=202)

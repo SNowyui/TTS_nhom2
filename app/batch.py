@@ -132,6 +132,8 @@ def _check_cancel(cancel: threading.Event) -> None:
 
 
 def _synthesize(runtime: Runtime, text: str, voice: str | dict, cancel: threading.Event):
+    if runtime is None:
+        raise RuntimeError("runtime is not initialized")
     for sentence in chunk_text(text):
         _check_cancel(cancel)
         with closing(runtime.iter_audio(sentence, voice, cancel)) as samples:
@@ -158,8 +160,10 @@ def _write_pcm(wav, chunks) -> None:
 
 
 def _place_cue(pcm: BinaryIO, segment: Segment, chunks) -> None:
-    position = segment.start_ms * BYTES_PER_MILLISECOND
-    available = segment.end_ms * BYTES_PER_MILLISECOND - position
+    if segment.start_ms is None or segment.end_ms is None:
+        raise ValueError("SRT segment is missing start_ms or end_ms")
+    position = max(0, segment.start_ms) * BYTES_PER_MILLISECOND
+    available = max(0, segment.end_ms) * BYTES_PER_MILLISECOND - position
     for block in chunks:
         block = block[:available]
         if not block:
@@ -214,8 +218,13 @@ class BatchManager:
         self._worker.start()
 
     def start(self, runtime: Runtime, document: Document, voice: str | dict, output: BatchFormat) -> dict:
+        if runtime is None:
+            raise RuntimeError("runtime is not ready")
         if output == "wav" and document.format == "srt":
-            if max(segment.end_ms for segment in document.segments) * BYTES_PER_MILLISECOND > MAX_WAV_PCM_BYTES:
+            end_times = [segment.end_ms for segment in document.segments if segment.end_ms is not None]
+            if not end_times or len(end_times) != len(document.segments):
+                raise ValueError("SRT cues must have valid end timestamps for WAV timeline export")
+            if max(end_times) * BYTES_PER_MILLISECOND > MAX_WAV_PCM_BYTES:
                 raise ValueError("subtitle timeline exceeds the WAV size limit")
         with self._changed:
             active = sum(job.finished_at is None for job in self._jobs.values())
@@ -345,12 +354,16 @@ class BatchManager:
                 self._remove_folder(job_id)
 
     def _parts(self, job: _Job, runtime: Runtime, document: Document, voice: str | dict):
-        for segment in document.segments:
+        total = len(document.segments)
+        for idx, segment in enumerate(document.segments, 1):
             _check_cancel(job.cancel)
+            log.info("Batch %s synthesizing segment %d/%d", job.id, idx, total)
             with closing(_synthesize(runtime, segment.text, voice, job.cancel)) as chunks:
                 yield segment, chunks
             with self._changed:
                 job.completed += 1
+                done = job.completed
+            log.info("Batch %s completed segment %d/%d", job.id, done, total)
 
     def _render(self, job: _Job, runtime: Runtime, document: Document, voice: str | dict) -> None:
         folder = self._folder(job.id)
