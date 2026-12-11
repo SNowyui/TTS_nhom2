@@ -411,6 +411,13 @@ async def _expire_batches(batches: BatchManager, stop: asyncio.Event) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if MODE == "server" and not API_KEY:
+        log.warning(
+            "Server mode is running without VIENEU_API_KEY. "
+            "API authentication is disabled. "
+            "Set VIENEU_API_KEY before exposing the server to a network."
+        )
+
     DATA.mkdir(parents=True, exist_ok=True)
     batches = BatchManager(DATA / "batch", capacity=CPU_QUEUE.capacity)
     stop_cleanup = asyncio.Event()

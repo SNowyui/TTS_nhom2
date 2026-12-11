@@ -11,7 +11,12 @@ const url = process.argv[2] || 'http://127.0.0.1:8797';
 
 const res = await fetch(`${url}/api/speech`, {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
+  headers: {
+  'Content-Type': 'application/json',
+  ...(process.env.VIENEU_API_KEY
+    ? { 'X-API-Key': process.env.VIENEU_API_KEY }
+    : {}),
+  },
   body: JSON.stringify({ text: 'Kiểm tra luồng âm thanh.', voice: 'Mai Anh', stream: true }),
 });
 if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
