@@ -21,6 +21,7 @@ release/
 
 # ── Runtime state (dev runs): config.json, user_voices.json ───────────────
 data/
+data-gpu/
 
 # ── Generated audio and cloned-voice libraries ────────────────────────────
 *.wav
@@ -46,3 +47,14 @@ Desktop.ini
 .idea/
 *.log
 internal_docs/
+
+# Node.js dependencies
+node_modules/
+
+# Environment template
+!.env.example
+
+# Test coverage
+.coverage
+.coverage.*
+htmlcov/

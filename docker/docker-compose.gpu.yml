@@ -1,3 +1,4 @@
+
 name: vieneu-gpu
 
 services:
@@ -7,7 +8,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.gpu
 
-    # The entrypoint prepares existing mounts, then runs the app unprivileged.
+    # Prepare existing mounts before dropping privileges.
     user: "0:0"
 
     environment:
@@ -15,6 +16,8 @@ services:
       VIENEU_BACKEND_MODE: gpu
       VIENEU_DATA_DIR: /app/data
       HF_HOME: /models/huggingface
+      VIENEU_API_KEY: ${VIENEU_API_KEY:-}
+      VIENEU_CORS_ORIGINS: ${VIENEU_CORS_ORIGINS:-}
 
     ports:
       - "127.0.0.1:${GPU_PORT:-8766}:8765"
