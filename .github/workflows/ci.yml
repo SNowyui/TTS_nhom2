@@ -13,9 +13,14 @@ permissions:
 
 jobs:
   python-tests:
-    name: Python Unit Tests
-    runs-on: ubuntu-latest
+    name: Python Unit Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout source code
@@ -27,7 +32,8 @@ jobs:
           python-version: "3.11"
           cache: pip
 
-      - name: Install system dependencies
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgomp1 libsndfile1
@@ -42,9 +48,14 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   javascript-tests:
-    name: JavaScript Unit Tests
-    runs-on: ubuntu-latest
+    name: JavaScript Unit Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout source code
