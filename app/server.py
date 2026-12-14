@@ -66,7 +66,7 @@ from .japanese import (
     japanese_installed,
     resolve_japanese_voice,
 )
-from .settings import DEFAULT_VOICE, Settings, read_settings, write_settings
+from .settings import CPU_PRECISIONS, DEFAULT_VOICE, Settings, environment_precision, read_settings, write_settings
 
 log = logging.getLogger("vieneu.app")
 STATIC = Path(__file__).parent / "static"
@@ -78,8 +78,8 @@ MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
 VOICE_MULTIPART_OVERHEAD_BYTES = 64 * 1024
 UPLOAD_TOO_LARGE = "audio upload is too large"
 
-ENV_PRECISION = os.environ.get("VIENEU_PRECISION", "").strip().lower()
-ENV_PRECISION_LOCKED = ENV_PRECISION in {"fp32", "int8"}
+ENV_PRECISION = environment_precision()
+ENV_PRECISION_LOCKED = ENV_PRECISION is not None
 
 
 class MultipartUploadRoute(APIRoute):
@@ -171,10 +171,13 @@ def _japanese_status() -> dict:
 class State:
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.settings_lock = threading.Lock()
+        self.stop_loading = threading.Event()
         self.state = "loading"          # loading | ready | error
         self.backend: Backend | None = None
         self.runtime: Runtime | None = None
         self.error: str | None = None
+        self.precision_reload_error: str | None = None
         self.gpu_name = ""
         self.download = {"active": False, "done": 0, "total": 0, "file": "", "error": None}
         # Kokoro survives precision changes. Every replacement VieNeu runtime
@@ -363,28 +366,46 @@ def _japanese_runtime() -> JapaneseRuntime:
     raise HTTPException(503, detail, headers={"Retry-After": "2"})
 
 
-def _offline_missing_precision(precision: str, model_dir: Path | None) -> bool:
-    if model_dir is None or not getattr(sys, "frozen", False):
-        return False
-    try:
-        return not bundle_ready(model_dir, precision)
-    except Exception:
-        return True
+def _available_cpu_precisions(model_dir: Path | None) -> tuple[str, ...]:
+    if model_dir is None:
+        return CPU_PRECISIONS
+    return tuple(precision for precision in CPU_PRECISIONS if bundle_ready(model_dir, precision))
 
 
-def _load(prefer: str, model_dir: Path | None, stop: threading.Event | None = None) -> None:
+def _load(
+    prefer: str,
+    model_dir: Path | None,
+    stop: threading.Event | None = None,
+    *,
+    restore_precision: str | None = None,
+    report_failure: bool = True,
+) -> str | None:
+    if stop is not None and stop.is_set():
+        return None
     runtime = None
     try:
         backend = detect_backend(prefer)
-        if backend.device == "cpu" and not ENV_PRECISION_LOCKED:
-            backend = replace(backend, precision=read_settings(DATA).precision)
+        if backend.device == "cpu":
+            requested = restore_precision or (
+                ENV_PRECISION if ENV_PRECISION_LOCKED else read_settings(DATA).precision
+            )
+            available = _available_cpu_precisions(model_dir)
+            if requested not in available:
+                if ENV_PRECISION_LOCKED or restore_precision or not available:
+                    raise ValueError(
+                        f"Thiếu bộ trọng số {requested} trong {model_dir}. "
+                        "Hãy kiểm tra đường dẫn model hoặc VIENEU_PRECISION."
+                    )
+                log.warning("Using local %s weights because %s is unavailable.", available[0], requested)
+                requested = available[0]
+            backend = replace(backend, precision=requested)
         if backend.device == "cuda":
             from .backend import probe_gpu
             STATE.gpu_name = probe_gpu()[2]
 
         # Lite build: no weights shipped, fetch them on first launch (resumable,
         # with progress the UI can render instead of a silent hang).
-        if model_dir is None and getattr(sys, "frozen", False):
+        if model_dir is None and backend.device == "cpu" and getattr(sys, "frozen", False):
             model_dir = ensure_models(DATA / "models" / "bundle", backend.precision, _set_download)
 
         runtime = Runtime(backend, model_dir, cpu_lock=STATE.cpu_lock)
@@ -404,32 +425,57 @@ def _load(prefer: str, model_dir: Path | None, stop: threading.Event | None = No
         log.info("model ready: %s/%s in %.1fs", backend.engine, backend.device, runtime.load_seconds)
     except Exception as exc:  # surface the real reason in the UI, don't swallow it
         log.exception("model load failed")
+        error = f"{type(exc).__name__}: {exc}"
         with STATE.lock:
-            if stop is None or not stop.is_set():
+            if report_failure and (stop is None or not stop.is_set()):
                 STATE.state = "error"
-                STATE.error = f"{type(exc).__name__}: {exc}"
+                STATE.error = error
+        return error
     finally:
         if runtime is not None and STATE.runtime is not runtime:
             runtime.close()
+    return None
 
 
 def _reload_runtime_async(prefer: str, model_dir: Path | None) -> None:
+    with STATE.lock:
+        old_runtime = STATE.runtime
+        old_state, old_error = STATE.state, STATE.error
+        old_reload_error = STATE.precision_reload_error
+        stop = STATE.stop_loading
+        STATE.state = "loading"
+        STATE.runtime = None
+        STATE.error = STATE.precision_reload_error = None
+
     def _worker() -> None:
-        old_runtime = None
-        with STATE.lock:
-            old_runtime = STATE.runtime
-            STATE.state = "loading"
-            STATE.runtime = None
-            STATE.error = None
         if old_runtime is not None:
             try:
                 with old_runtime._guard():
                     old_runtime.close()
             except Exception:
                 pass
-        _load(prefer, model_dir, None)
+        if stop.is_set():
+            return
+        error = _load(prefer, model_dir, stop, report_failure=old_runtime is None)
+        if error and old_runtime is not None and not stop.is_set():
+            previous_precision = old_runtime.backend.precision
+            with STATE.settings_lock:
+                settings = read_settings(DATA)
+                try:
+                    write_settings(DATA, settings.model_copy(update={"precision": previous_precision}))
+                except OSError:
+                    log.exception("Could not restore saved CPU precision")
+            with STATE.lock:
+                STATE.precision_reload_error = error
+            _load(prefer, model_dir, stop, restore_precision=previous_precision)
 
-    threading.Thread(target=_worker, name="runtime-reload", daemon=True).start()
+    try:
+        threading.Thread(target=_worker, name="runtime-reload", daemon=True).start()
+    except RuntimeError:
+        with STATE.lock:
+            STATE.state, STATE.runtime, STATE.error = old_state, old_runtime, old_error
+            STATE.precision_reload_error = old_reload_error
+        raise
 
 
 async def _expire_batches(batches: BatchManager, stop: asyncio.Event) -> None:
@@ -464,6 +510,8 @@ async def lifespan(app: FastAPI):
     with STATE.lock:
         STATE.state, STATE.runtime, STATE.error = "loading", None, None
         STATE.backend, STATE.gpu_name = None, ""
+        STATE.stop_loading = stop_loading
+        STATE.precision_reload_error = None
     with STATE.japanese_lock:
         STATE.japanese_stop = threading.Event()
         STATE.japanese_runtime = None
@@ -568,23 +616,27 @@ def index():
 
 @app.get("/api/status")
 def status():
-    b = STATE.backend
-    rt = STATE.runtime
+    with STATE.lock:
+        b, rt = STATE.backend, STATE.runtime
+        state, error = STATE.state, STATE.error
+        reload_error = STATE.precision_reload_error
     is_gpu = bool(b and b.device == "cuda")
-    missing_int8 = _offline_missing_precision("int8", app.state.model_dir)
+    available = _available_cpu_precisions(app.state.model_dir)
     lock_reason = None
-    if ENV_PRECISION_LOCKED:
-        lock_reason = f"Đang bị cố định bởi biến môi trường VIENEU_PRECISION={ENV_PRECISION}."
-    elif is_gpu:
+    if is_gpu:
         lock_reason = "Đang chạy GPU (CUDA) nên độ chính xác cố định bf16/fp16."
-    elif missing_int8:
-        lock_reason = "Bản cài đặt offline hiện tại chưa có gói trọng số int8 cục bộ."
+    elif ENV_PRECISION_LOCKED:
+        lock_reason = f"Đang bị cố định bởi biến môi trường VIENEU_PRECISION={ENV_PRECISION}."
+    elif len(available) == 1:
+        lock_reason = f"Bộ trọng số cục bộ chỉ hỗ trợ {available[0]}."
+    elif not available:
+        lock_reason = "Thư mục mô hình không có bộ trọng số CPU hoàn chỉnh."
 
     with STATE.japanese_lock:
         japanese = {**STATE.japanese, "download": STATE.japanese["download"].copy()}
     return {
         "mode": MODE,
-        "state": STATE.state,
+        "state": state,
         "engine": b.engine if b else None,
         "device": b.device if b else None,
         "precision": b.precision if b else None,
@@ -592,14 +644,16 @@ def status():
         "gpu": STATE.gpu_name,
         "load_seconds": round(rt.load_seconds, 1) if rt else None,
         "sample_rate": SAMPLE_RATE,
-        "voices": len(rt.voices()) if (rt and STATE.state == "ready") else 0,
-        "error": STATE.error,
+        "voices": len(rt.voices()) if (rt and state == "ready") else 0,
+        "error": error,
         "voice_library_error": rt.voice_library_error if rt else None,
         "download": STATE.download,
         "japanese": japanese,
         "env_precision_locked": ENV_PRECISION_LOCKED,
         "env_precision": ENV_PRECISION if ENV_PRECISION_LOCKED else None,
+        "available_cpu_precisions": available,
         "precision_locked_reason": lock_reason,
+        "precision_reload_error": reload_error,
     }
 
 
@@ -804,30 +858,37 @@ def get_settings():
 
 @app.put("/api/settings")
 def put_settings(settings: Settings):
-    prev = read_settings(DATA)
-    if ENV_PRECISION_LOCKED and settings.precision != prev.precision:
-        settings = replace(settings, precision=ENV_PRECISION)
-
-    if _offline_missing_precision(settings.precision, app.state.model_dir):
-        raise HTTPException(
-            400,
-            f"Bản cài đặt offline chưa có gói trọng số '{settings.precision}' cục bộ; giữ nguyên '{prev.precision}'.",
-        )
-
-    write_settings(DATA, settings)
-
-    b = STATE.backend
-    reloaded = False
-    message = "Đã lưu cấu hình."
-
-    if b and b.device == "cpu" and not ENV_PRECISION_LOCKED and settings.precision != prev.precision:
-        _reload_runtime_async(app.state.prefer, app.state.model_dir)
-        reloaded = True
-        message = f"Đã lưu '{settings.precision}' và đang nạp lại mô hình trên CPU…"
-    elif ENV_PRECISION_LOCKED:
-        message = f"Đã lưu cấu hình. Lưu ý: VIENEU_PRECISION={ENV_PRECISION} đang ghi đè precision."
-    elif b and b.device == "cuda":
-        message = "Đã lưu giọng mặc định. Trên GPU, mô hình chạy bf16/fp16."
+    with STATE.settings_lock:
+        previous = read_settings(DATA)
+        with STATE.lock:
+            backend, state = STATE.backend, STATE.state
+        gpu = bool(backend and backend.device == "cuda")
+        reloaded = False
+        message = "Đã lưu cấu hình."
+        if gpu or ENV_PRECISION_LOCKED:
+            # A temporary runtime override must not replace the user's CPU preference.
+            settings = settings.model_copy(update={"precision": previous.precision})
+            message = (
+                "Đã lưu giọng mặc định. Trên GPU, mô hình chạy bf16/fp16."
+                if gpu else f"Đã lưu giọng mặc định. VIENEU_PRECISION={ENV_PRECISION} đang cố định precision."
+            )
+        else:
+            available = _available_cpu_precisions(app.state.model_dir)
+            if settings.precision not in available:
+                raise HTTPException(400, f"Thư mục mô hình chưa có bộ trọng số {settings.precision}.")
+            if state == "loading" and settings.precision != previous.precision:
+                raise HTTPException(409, "Mô hình đang được nạp. Hãy chờ trước khi đổi precision.")
+            reloaded = state == "error" or (
+                state == "ready" and backend is not None and settings.precision != backend.precision
+            )
+        write_settings(DATA, settings)
+        if reloaded:
+            try:
+                _reload_runtime_async(app.state.prefer, app.state.model_dir)
+            except RuntimeError as exc:
+                write_settings(DATA, previous)
+                raise HTTPException(503, "Không khởi động được tiến trình nạp mô hình.") from exc
+            message = f"Đã lưu '{settings.precision}' và đang nạp lại mô hình trên CPU…"
 
     return {
         **settings.model_dump(),

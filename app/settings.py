@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import tempfile
 import threading
 from pathlib import Path
@@ -11,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 log = logging.getLogger("vieneu.app")
 DEFAULT_VOICE = "Thục Đoan"
+DEFAULT_PRECISION = "fp32"
+CPU_PRECISIONS = (DEFAULT_PRECISION, "int8")
 _settings_lock = threading.Lock()
 
 
@@ -18,7 +21,12 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     default_voice: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = DEFAULT_VOICE
-    precision: Literal["fp32", "int8"] = "fp32"
+    precision: Literal["fp32", "int8"] = DEFAULT_PRECISION
+
+
+def environment_precision() -> str | None:
+    value = os.environ.get("VIENEU_PRECISION", "").strip().lower()
+    return value if value in CPU_PRECISIONS else None
 
 
 def read_settings(data_dir: Path) -> Settings:

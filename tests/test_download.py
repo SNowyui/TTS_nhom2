@@ -26,6 +26,7 @@ from app.download import (
     required_files,
     write_manifest,
 )
+import run
 from run import bundled_model_dir
 
 
@@ -207,6 +208,17 @@ class BundledDirTests(unittest.TestCase):
     def test_complete_bundle_is_used(self):
         bundle = make_bundle(self.install / "models" / "bundle")
         self.assertEqual(bundled_model_dir(self.install), bundle)
+
+    def test_full_installer_can_select_its_fp32_bundle_without_changing_environment(self):
+        bundle = make_bundle(self.install / "models" / "bundle")
+        with (
+            patch.object(run, "FROZEN", True),
+            patch.object(run.sys, "executable", str(self.install / "VieNeuTTS.exe")),
+            patch.dict(run.os.environ),
+        ):
+            run.os.environ.pop("VIENEU_PRECISION", None)
+            self.assertEqual(run.resolve_model_dir(None, self.install / "data", "int8"), bundle)
+            self.assertNotIn("VIENEU_PRECISION", run.os.environ)
 
 
 if __name__ == "__main__":

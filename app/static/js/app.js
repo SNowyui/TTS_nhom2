@@ -9,7 +9,7 @@ import {
 import { streamSpeech, stopPlayback as stopAudioPlayback } from './audio.js';
 import { initBatch } from './batch.js';
 import { cleanWavName, defaultWavName } from './filename.js';
-import { initSettings } from './settings.js';
+import { DEFAULT_VOICE, initSettings, selectDefaultVoice } from './settings.js';
 import { initTabs } from './tabs.js';
 import { initVoiceLibrary } from './voice-library.js';
 
@@ -44,7 +44,7 @@ let loadedVoices = [];
 let modelReady = false;
 let activeAbort = null;
 let playing = false;
-let preferredDefaultVoice = 'Thục Đoan';
+let preferredDefaultVoice = DEFAULT_VOICE;
 
 function updateCounter() {
   if ($('count') && textEl) {
@@ -121,9 +121,13 @@ const settings = initSettings({
   onChange: () => {},
   onOpenApiKeyModal: () => openApiKeyModal(),
   onServerSettingsLoaded: (srv) => {
-    preferredDefaultVoice = srv?.default_voice || 'Thục Đoan';
+    const previousDefault = selectDefaultVoice(
+      loadedVoices.filter(({ id }) => voiceLanguage(id) === 'vi'),
+      preferredDefaultVoice,
+    );
+    preferredDefaultVoice = srv.default_voice;
     if (loadedVoices.length) {
-      applyVoices(loadedVoices);
+      applyVoices(loadedVoices, previousDefault);
     }
   },
   onPrecisionReloading: () => {
@@ -241,9 +245,9 @@ function renderVoiceOptions(previous = voiceEl.value) {
     const msg = language === 'ja' ? 'Chưa có giọng Nhật' : 'Không có giọng khả dụng';
     voiceEl.add(new Option(msg, ''));
   }
-  const chosen = [previous, preferredDefaultVoice].find(
-    (id) => id && filtered.some((v) => v.id === id)
-  );
+  const chosen = filtered.some((v) => v.id === previous)
+    ? previous
+    : selectDefaultVoice(filtered, preferredDefaultVoice);
   if (chosen) voiceEl.value = chosen;
   voiceEl.disabled = !filtered.length;
   textEl.placeholder = language === 'ja'
@@ -252,11 +256,12 @@ function renderVoiceOptions(previous = voiceEl.value) {
   syncButtons();
 }
 
-function applyVoices(voices) {
+function applyVoices(voices, previousDefault) {
   loadedVoices = Array.isArray(voices) ? voices : [];
-  renderVoiceOptions();
-  batch?.populateVoices?.(loadedVoices, preferredDefaultVoice);
-  settings?.populateDefaultVoices?.(loadedVoices.filter(({ id }) => voiceLanguage(id) === 'vi'));
+  const vietnameseVoices = loadedVoices.filter(({ id }) => voiceLanguage(id) === 'vi');
+  renderVoiceOptions(voiceEl.value === previousDefault ? '' : voiceEl.value);
+  batch?.populateVoices?.(loadedVoices, selectDefaultVoice(vietnameseVoices, preferredDefaultVoice), previousDefault);
+  settings?.populateDefaultVoices?.(vietnameseVoices);
   voiceLib?.setVoices?.(loadedVoices);
   syncButtons();
 }
@@ -284,6 +289,9 @@ async function pollStatus() {
     settings?.setDesktopMode?.(st.mode === 'desktop');
     settings?.setRuntimeContext?.({
       device: st.device,
+      state: st.state,
+      error: st.error,
+      available: st.available_cpu_precisions,
       envPrecisionLocked: Boolean(st.env_precision_locked),
       envPrecision: st.env_precision || null,
       lockedReason: st.precision_locked_reason || null,
@@ -357,7 +365,7 @@ async function pollStatus() {
     }
     if (firstReady && settings?.get?.().autoClearError) hideError();
     if (firstReady || !loadedVoices.length) await loadVoices();
-    settings?.notifyReloadFinished?.(st.precision);
+    settings?.notifyReloadFinished?.(st.precision, st.precision_reload_error);
     pollHandle = setTimeout(pollStatus, 1500);
   } catch (err) {
     modelReady = false;

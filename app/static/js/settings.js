@@ -5,6 +5,12 @@ import {
 } from './api.js';
 
 const STORAGE_KEY = 'vieneu.settings.v1';
+export const DEFAULT_VOICE = 'Thục Đoan';
+export const DEFAULT_PRECISION = 'fp32';
+
+export function selectDefaultVoice(voices, preferred) {
+  return [preferred, DEFAULT_VOICE].find((id) => voices.some((voice) => voice.id === id)) ?? voices[0]?.id;
+}
 
 const DEFAULTS = {
   useSavePicker: true,
@@ -43,6 +49,7 @@ export function initSettings({
 
   const defaultVoiceEl = document.getElementById('settingDefaultVoice');
   const precisionEl = document.getElementById('settingPrecision');
+  const precisionHint = document.getElementById('precisionHint');
   const saveServerBtn = document.getElementById('settingSaveServerBtn');
   const apiKeyBtn = document.getElementById('settingApiKeyBtn');
   const saveStatusEl = document.getElementById('settingsSaveStatus');
@@ -51,13 +58,16 @@ export function initSettings({
   const shutdownBtn = document.getElementById('shutdownAppBtn');
 
   let state = loadSettings();
-  let serverSettings = { default_voice: 'Thục Đoan', precision: 'fp32' };
+  let serverSettings = { default_voice: DEFAULT_VOICE, precision: DEFAULT_PRECISION };
   let runtimeContext = {
     device: 'cpu',
+    state: 'loading',
+    available: [DEFAULT_PRECISION, 'int8'],
     envPrecisionLocked: false,
     envPrecision: null,
     lockedReason: null,
   };
+  let precisionReloadPending = false;
 
   function syncLocalUi() {
     if (savePickerEl) savePickerEl.checked = state.useSavePicker;
@@ -67,25 +77,34 @@ export function initSettings({
 
   function syncPrecisionLockUi() {
     if (!precisionEl) return;
-    const locked = Boolean(runtimeContext.envPrecisionLocked || runtimeContext.device === 'cuda');
-    precisionEl.disabled = locked;
-    if (locked && runtimeContext.lockedReason && saveStatusEl) {
-      delete saveStatusEl.dataset.manual;
-      saveStatusEl.textContent = runtimeContext.lockedReason;
-    } else if (!locked && saveStatusEl && !saveStatusEl.dataset.manual) {
-      saveStatusEl.textContent = '';
+    const { available, device, state, envPrecision, envPrecisionLocked, lockedReason } = runtimeContext;
+    const gpu = device === 'cuda';
+    const locked = envPrecisionLocked || gpu || available.length < 2;
+    precisionEl.disabled = locked || state === 'loading';
+    for (const option of precisionEl.options) {
+      option.disabled = !gpu && !available.includes(option.value);
+    }
+    if (!gpu && envPrecisionLocked) {
+      precisionEl.value = envPrecision;
+    } else if (!gpu && available.length === 1) {
+      precisionEl.value = available[0];
+    }
+    if (precisionHint) {
+      precisionHint.textContent = lockedReason || (
+        state === 'loading' ? 'Chờ mô hình nạp xong để đổi Precision.' :
+          'Đổi Precision trên CPU sẽ nạp lại mô hình ngay sau khi lưu.'
+      );
     }
   }
 
-  function notifyReloadFinished(activePrecision) {
-    if (!saveStatusEl) return;
-    if (
-      saveStatusEl.dataset.manual === '1' &&
-      /đang nạp lại mô hình/i.test(saveStatusEl.textContent || '')
-    ) {
-      const p = activePrecision || serverSettings.precision;
-      saveStatusEl.textContent = `Đã lưu '${p}' và nạp lại mô hình hoàn tất.`;
-    }
+  function notifyReloadFinished(activePrecision, reloadError) {
+    if (!precisionReloadPending || (!reloadError && activePrecision !== serverSettings.precision)) return;
+    precisionReloadPending = false;
+    serverSettings.precision = activePrecision;
+    if (precisionEl) precisionEl.value = activePrecision;
+    if (saveStatusEl) saveStatusEl.textContent = reloadError
+      ? `Không đổi được Precision. Đang dùng lại ${activePrecision}. ${reloadError}`
+      : `Đã lưu '${activePrecision}' và nạp lại mô hình hoàn tất.`;
   }
 
   function updateLocal(patch) {
@@ -98,7 +117,7 @@ export function initSettings({
   function populateDefaultVoices(voices) {
     if (!defaultVoiceEl) return;
     defaultVoiceEl.innerHTML = '';
-    const fallbackVoice = serverSettings.default_voice || 'Thục Đoan';
+    const fallbackVoice = serverSettings.default_voice;
     if (!voices || !voices.length) {
       const opt = document.createElement('option');
       opt.textContent = fallbackVoice;
@@ -113,10 +132,7 @@ export function initSettings({
       opt.textContent = v.name || v.label || v.id;
       defaultVoiceEl.appendChild(opt);
     }
-    const chosen = voices.some((v) => v.id === fallbackVoice)
-      ? fallbackVoice
-      : voices[0].id;
-    defaultVoiceEl.value = chosen;
+    defaultVoiceEl.value = selectDefaultVoice(voices, fallbackVoice);
     defaultVoiceEl.disabled = false;
   }
 
@@ -124,57 +140,49 @@ export function initSettings({
     try {
       const data = await fetchServerSettings();
       serverSettings = {
-        default_voice: data.default_voice || 'Thục Đoan',
-        precision: data.precision === 'int8' ? 'int8' : 'fp32',
+        default_voice: data.default_voice || DEFAULT_VOICE,
+        precision: data.precision === 'int8' ? 'int8' : DEFAULT_PRECISION,
       };
       if (precisionEl && !runtimeContext.envPrecisionLocked) {
         precisionEl.value = serverSettings.precision;
       }
-      if (defaultVoiceEl && !defaultVoiceEl.disabled) {
-        defaultVoiceEl.value = serverSettings.default_voice;
-      }
       syncPrecisionLockUi();
       if (onServerSettingsLoaded) onServerSettingsLoaded(serverSettings);
     } catch (err) {
-      if (saveStatusEl) {
-        saveStatusEl.dataset.manual = '1';
-        saveStatusEl.textContent = err.message;
-      }
+      if (saveStatusEl) saveStatusEl.textContent = err.message;
     }
   }
 
   saveServerBtn?.addEventListener('click', async () => {
     if (saveServerBtn) saveServerBtn.disabled = true;
     if (saveStatusEl) {
-      saveStatusEl.dataset.manual = '1';
       saveStatusEl.textContent = 'Đang lưu cấu hình…';
     }
     try {
       const payload = {
-        default_voice: defaultVoiceEl?.value || serverSettings.default_voice || 'Thục Đoan',
-        precision: precisionEl?.value || serverSettings.precision || 'fp32',
+        default_voice: defaultVoiceEl?.value || serverSettings.default_voice,
+        precision: precisionEl?.value || serverSettings.precision,
       };
       const next = await updateServerSettings(payload);
       serverSettings = {
         default_voice: next.default_voice || payload.default_voice,
-        precision: next.precision === 'int8' ? 'int8' : 'fp32',
+        precision: next.precision === 'int8' ? 'int8' : DEFAULT_PRECISION,
       };
       if (precisionEl) precisionEl.value = serverSettings.precision;
       if (saveStatusEl) {
-        saveStatusEl.dataset.manual = '1';
         saveStatusEl.textContent =
           next.message ||
           `Đã lưu cấu hình (giọng mặc định: ${serverSettings.default_voice}, precision: ${serverSettings.precision}).`;
       }
       if (onServerSettingsLoaded) onServerSettingsLoaded(serverSettings);
-      if (next.reloaded && onPrecisionReloading) {
-        onPrecisionReloading();
+      if (next.reloaded) {
+        precisionReloadPending = true;
+        runtimeContext.state = 'loading';
+        onPrecisionReloading?.();
       }
+      syncPrecisionLockUi();
     } catch (err) {
-      if (saveStatusEl) {
-        saveStatusEl.dataset.manual = '1';
-        saveStatusEl.textContent = err.message;
-      }
+      if (saveStatusEl) saveStatusEl.textContent = err.message;
     } finally {
       if (saveServerBtn) saveServerBtn.disabled = false;
     }
@@ -230,8 +238,9 @@ export function initSettings({
     },
     setRuntimeContext: (ctx = {}) => {
       runtimeContext = { ...runtimeContext, ...ctx };
-      if (precisionEl && runtimeContext.envPrecisionLocked && runtimeContext.envPrecision) {
-        precisionEl.value = runtimeContext.envPrecision;
+      if (precisionReloadPending && runtimeContext.state === 'error') {
+        precisionReloadPending = false;
+        if (saveStatusEl) saveStatusEl.textContent = runtimeContext.error || 'Không nạp được mô hình.';
       }
       syncPrecisionLockUi();
     },
