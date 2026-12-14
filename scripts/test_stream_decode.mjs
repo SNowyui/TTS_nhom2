@@ -5,7 +5,7 @@
  * "byte length of Int16Array should be a multiple of 2". Feeds the same bytes
  * through the fixed carry logic with adversarial chunk sizes.
  *
- *   node test_stream_decode.mjs [url]
+*   node scripts/test_stream_decode.mjs [url]
  */
 const url = process.argv[2] || 'http://127.0.0.1:8797';
 
