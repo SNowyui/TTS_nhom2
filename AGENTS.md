@@ -29,7 +29,8 @@ For the 4-week roadmap and 5-intern task split, see `docs/ke-hoach-4-tuan.md` an
 ### Reference & Generated Directories (Do Not Edit Directly)
 - `VieNeu-TTS/` — Upstream reference repo. **Read-only reference** (useful examples: `apps/srt_speech.py`, `apps/user_voices.py`, `docker/Dockerfile.cpu`, `docker/Dockerfile.gpu`). Do not modify files inside `VieNeu-TTS/`.
 - `build/`, `dist/`, `release/`, `models/`, `data/`, `.venv/` — Local build outputs, weights, runtime data, and virtualenv. Never commit these.
-- Root scratch files (`proof_*.py`, `smoke_test.py`, `out_*.wav`, `my_voices.json`) — Legacy local experiments; do not depend on them.
+- `scripts/` — Manual smoke tests and diagnostic scripts.
+- `benchmarks/` — Docker performance and RTF benchmarks.
 
 ---
 
@@ -92,7 +93,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -Full
 | `POST /api/voices` | Multipart form (`name`, `audio`) to clone a voice and persist to `VOICES_FILE`. |
 | `POST /api/speech` | JSON `{text, voice, stream}`. Returns `audio/pcm` (`s16le`, 48kHz, mono) when `stream=true`, or `audio/wav` when `stream=false`. |
 
-Implemented server-mode options: optional `X-API-Key` auth, origin allowlisting via `VIENEU_CORS_ORIGINS`, and bounded CPU inference admission via `VIENEU_CPU_QUEUE_SIZE`. Planned additions: `POST/GET/DELETE /api/batch` and settings endpoints.
+Implemented server-mode options: optional `X-API-Key` auth, origin allowlisting via `VIENEU_CORS_ORIGINS`, and bounded CPU inference admission via `VIENEU_CPU_QUEUE_SIZE`. Batch synthesis and settings endpoints are implemented. See `docs/API_CONTRACT.md` for the current API contract.
 
 ---
 

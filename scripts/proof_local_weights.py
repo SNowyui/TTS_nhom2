@@ -2,7 +2,7 @@
 files in a local directory instead of the Hugging Face cache (whose symlinks
 break ONNX Runtime's external-data path validation).
 
-Run:  .venv\\Scripts\\python.exe proof_local_weights.py
+# Run: .venv\Scripts\python.exe scripts/proof_local_weights.py
 """
 import os
 import time
