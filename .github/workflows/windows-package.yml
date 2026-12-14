@@ -1,0 +1,57 @@
+name: Windows packaging
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'packaging/**'
+      - 'requirements*.txt'
+      - 'app/japanese.py'
+      - 'run.py'
+      - '.github/workflows/windows-package.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  thin:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install desktop dependencies
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install -r requirements-desktop.txt
+      - name: Build thin package and check Japanese dependencies
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          .\packaging\build.ps1
+      - name: Measure the installer and packaged dictionary
+        shell: pwsh
+        run: |
+          $sizes = [ordered]@{
+            'Thin installer' = (Get-Item 'release\VieNeuTTS-Setup-1.0.0.exe').Length
+            'Portable ZIP' = (Get-Item 'release\VieNeuTTS-win64-cpu.zip').Length
+            'Unpacked app' = (Get-ChildItem 'dist\VieNeuTTS' -File -Recurse | Measure-Object Length -Sum).Sum
+            'UniDic Lite (included)' = (Get-ChildItem 'dist\VieNeuTTS\_internal\unidic_lite\dicdir' -File -Recurse | Measure-Object Length -Sum).Sum
+          }
+          '### Windows CPU (thin) | Kokoro weights excluded' >> $env:GITHUB_STEP_SUMMARY
+          '| Component | MiB |' >> $env:GITHUB_STEP_SUMMARY
+          '| --- | ---: |' >> $env:GITHUB_STEP_SUMMARY
+          foreach ($entry in $sizes.GetEnumerator()) {
+            if ($entry.Value -le 0) { throw "Missing or empty: $($entry.Key)" }
+            "| $($entry.Key) | $([math]::Round($entry.Value / 1MB, 2)) |" >> $env:GITHUB_STEP_SUMMARY
+          }

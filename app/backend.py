@@ -19,6 +19,7 @@ import shutil
 import tempfile
 import threading
 import time
+from _thread import LockType
 from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,14 +188,17 @@ class Runtime:
     for concurrent streams, so the guard is only taken on CPU.
     """
 
-    def __init__(self, backend: Backend, model_dir: Optional[Path] = None):
+    def __init__(
+        self, backend: Backend, model_dir: Optional[Path] = None, *,
+        cpu_lock: LockType | None = None,
+    ):
         self.backend = backend
         self.model_dir = Path(model_dir) if model_dir else None
         self.tts = None
         self.load_seconds: float = 0.0
         self.error: Optional[str] = None
         self.voice_library_error: str | None = None
-        self._cpu_lock = threading.Lock()
+        self._cpu_lock = cpu_lock if cpu_lock is not None else threading.Lock()
         self._voice_lock = threading.Lock()
         self._custom_voices: dict[str, dict] = {}
 

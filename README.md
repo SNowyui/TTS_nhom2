@@ -7,15 +7,15 @@ startup and reports what it got, so the UI can show it honestly.
 
 ## Install on another PC (no Python needed)
 
-The installer **ships without weights**: on first launch the app downloads the
-607 MB of model files, with progress, and never downloads them again. A second
-installer bundles them for machines that are offline from the start.
+| Windows package | Vietnamese weights | Japanese support |
+|---|---|---|
+| `VieNeuTTS-Setup-1.0.0.exe` (thin) | Downloads on first launch | Includes UniDic Lite. Downloads Kokoro on first use. |
+| `VieNeuTTS-Setup-1.0.0-full.exe` | Bundles Vietnamese fp32 | Same Japanese setup as thin |
+| `VieNeuTTS-win64-cpu.zip` / `-full.zip` | Matches the corresponding installer | Same as above |
 
-| Artifact | Installer | Installed | First launch |
-|---|---|---|---|
-| `VieNeuTTS-Setup-1.0.0.exe` (default, thin) | **55 MB** | 191 MB | downloads 637 MB once, then offline |
-| `VieNeuTTS-Setup-1.0.0-full.exe` (offline installs) | 341 MB | 798 MB | instant, fully offline |
-| `VieNeuTTS-win64-cpu.zip` / `-full.zip` | — | portable, same sizes | same |
+For a fully offline Japanese setup, copy all three verified files from a working
+`DATA/models/ja/` cache to the same location on the destination PC. The Japanese
+weights are separate from the installer and the Vietnamese bundle.
 
 The download shows real progress in the UI ("downloading model… 42%",
 `done/total MB`) and resumes if it is interrupted; a bundle that does not match
@@ -24,9 +24,10 @@ download cannot leave the app permanently broken. Weights land in
 `%LOCALAPPDATA%\VieNeuTTS\models\bundle` (kept across upgrades and uninstall),
 so the install directory stays read-only.
 
-Even the thin build is 191 MB because the *runtime* is unavoidably that size:
-`sea_g2p`'s Vietnamese G2P dictionary is 65 MB, ONNX Runtime 38 MB, NumPy 26 MB,
-plus CPython and FastAPI. Only ~25 MB of that is this app's own code.
+The Windows packaging workflow reports the actual thin installer, ZIP, unpacked
+folder and dictionary sizes in MiB in its run summary. The dictionary is already
+included in the unpacked folder. For a full build, check the output of
+`packaging/build.ps1 -Full` with your local Vietnamese weights.
 
 Both contain the Python runtime and every dependency — the target machine needs
 nothing installed. Install location: `%LOCALAPPDATA%\Programs\VieNeuTTS`
@@ -45,7 +46,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -Full  # bundled we
 ```
 
 Each run freezes the app, zips it, and compiles the matching installer. It needs
-the venv from `requirements.txt`; Inno Setup 6 is required only for the `.exe`
+the venv from `requirements-desktop.txt`; Inno Setup 6 is required only for the `.exe`
 (without it you still get the zip). Both installers share one AppId, so installing
 one over the other replaces it cleanly. `-Full` writes the model manifest next to
 the copied weights, which is how the app tells a complete bundle from a truncated
@@ -100,13 +101,14 @@ python run.py --backend cpu
 
 The standard requirements install UniDic Lite with its dictionary included.
 Use the commands above when updating an existing source installation.
-On Windows, run from source to use this setup. Close any running copy of the
-earlier Windows app before starting the source app on the same port.
+The Windows build checks the packaged dictionary with `VieNeuTTS.exe --check-japanese`.
 
 1. Cài `requirements.txt` để có Kokoro ONNX, Misaki và từ điển UniDic Lite.
-   Yêu cầu tiếng Nhật đầu tiên tải `kokoro-v1.0.onnx` và `voices-v1.0.bin`
+   Yêu cầu tiếng Nhật đầu tiên tải `config.json`, `kokoro-v1.0.onnx` và `voices-v1.0.bin`
    (tổng khoảng 354 MB) vào `DATA/models/ja/`, kiểm tra SHA-256 rồi dùng lại
-   các tệp đã tải.
+   các tệp đã tải. Khi Kokoro đang nạp, API trả `503` kèm `Retry-After: 2`.
+   Giao diện tự chờ và gửi lại nội dung khi `/api/status` báo `japanese.state`
+   là `ready`. Nếu tải lỗi, kiểm tra `japanese.error` rồi thử lại.
 2. `JapaneseRuntime` trong `app/japanese.py` nạp Kokoro theo nhu cầu và dùng
    chung khóa CPU của VieNeu để hai engine không suy luận đồng thời trong cùng
    tiến trình. Tải tệp model diễn ra ngoài khóa. Âm thanh Kokoro được lấy mẫu

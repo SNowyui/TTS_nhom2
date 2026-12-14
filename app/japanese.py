@@ -13,6 +13,7 @@ import time
 from _thread import LockType
 from importlib.util import find_spec
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Callable
 
 import numpy as np
@@ -23,8 +24,11 @@ from .backend import SAMPLE_RATE
 log = logging.getLogger("vieneu.app.japanese")
 
 KOKORO_RELEASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1"
-CONFIG_URL = "https://huggingface.co/hexgrad/Kokoro-82M/raw/main/config.json"
 FILES = {
+    "config.json": (
+        "https://huggingface.co/hexgrad/Kokoro-82M/raw/f3ff3571791e39611d31c381e3a41a3af07b4987/config.json",
+        "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f",
+    ),
     "kokoro-v1.0.onnx": (
         f"{KOKORO_RELEASE}/kokoro-v1.0.onnx",
         "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a",
@@ -60,44 +64,48 @@ class JapaneseTextError(ValueError):
     pass
 
 
-def _japanese_g2p():
+def japanese_tagger():
     from fugashi import Tagger
-    from misaki.cutlet import Cutlet, HEPBURN
     from unidic_lite import DICDIR
 
     dictionary = Path(DICDIR)
     config = (dictionary / "mecabrc").as_posix()
+    return Tagger(f'-r "{config}" -d "{dictionary.as_posix()}"')
+
+
+def _japanese_g2p():
+    from misaki.cutlet import Cutlet, HEPBURN
 
     class BundledCutlet(Cutlet):
         def __init__(self):
             # Select the installed dictionary explicitly. Fugashi otherwise
             # prefers UniDic, even if its separate download was never completed.
-            self.tagger = Tagger(f'-r "{config}" -d "{dictionary.as_posix()}"')
+            self.tagger = japanese_tagger()
             self.table = dict(HEPBURN)
             self.exceptions = {}
 
     return BundledCutlet()
 
 
-def _download_verified(url: str, path: Path, expected_sha256: str | None, progress: Callable | None = None) -> None:
+def _download_verified(url: str, path: Path, expected_sha256: str, progress: Callable | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".part")
     digest = hashlib.sha256()
+    output = NamedTemporaryFile(dir=path.parent, prefix=f"{path.name}.", suffix=".part", delete=False)
+    temporary = Path(output.name)
     try:
-        with requests.get(url, stream=True, timeout=(20, 120)) as response:
+        with output, requests.get(url, stream=True, timeout=(20, 120)) as response:
             response.raise_for_status()
             total = int(response.headers.get("content-length", 0))
             done = 0
-            with temporary.open("wb") as output:
-                for block in response.iter_content(chunk_size=1024 * 1024):
-                    if not block:
-                        continue
-                    output.write(block)
-                    digest.update(block)
-                    done += len(block)
-                    if progress:
-                        progress(done, total)
-        if expected_sha256 and digest.hexdigest() != expected_sha256:
+            for block in response.iter_content(chunk_size=1024 * 1024):
+                if not block:
+                    continue
+                output.write(block)
+                digest.update(block)
+                done += len(block)
+                if progress:
+                    progress(done, total)
+        if digest.hexdigest() != expected_sha256:
             raise ValueError(f"SHA-256 check failed for {path.name}")
         temporary.replace(path)
     finally:
@@ -121,13 +129,24 @@ class JapaneseRuntime:
     def __init__(
         self, directory: Path, *, cpu_lock: LockType,
         progress: Callable | None = None,
+        stop: threading.Event | None = None,
     ):
         self.directory = Path(directory)
         self.progress = progress
+        self._stop = stop
         self.engine = None
         self.g2p = None
         self.load_seconds = 0.0
         self._cpu_lock = cpu_lock
+
+    def _check_stop(self) -> None:
+        if self._stop is not None and self._stop.is_set():
+            raise InterruptedError("Japanese model loading stopped")
+
+    def _progress(self, done: int, total: int) -> None:
+        self._check_stop()
+        if self.progress:
+            self.progress(done, total)
 
     def load(self) -> None:
         started = time.monotonic()
@@ -139,15 +158,13 @@ class JapaneseRuntime:
             raise RuntimeError(SETUP_HINT) from exc
 
         for filename, (url, sha256) in FILES.items():
+            self._check_stop()
             path = self.directory / filename
             if path.exists() and _sha256(path) == sha256:
                 continue
-            path.unlink(missing_ok=True)
-            _download_verified(url, path, sha256, self.progress)
+            _download_verified(url, path, sha256, self._progress)
 
         config_path = self.directory / "config.json"
-        if not config_path.is_file():
-            _download_verified(CONFIG_URL, config_path, None, self.progress)
         try:
             config = json.loads(config_path.read_text(encoding="utf-8"))
             if not isinstance(config, dict) or "vocab" not in config:
@@ -156,6 +173,7 @@ class JapaneseRuntime:
             raise ValueError("Could not read Kokoro config.json") from exc
 
         with self._cpu_lock:
+            self._check_stop()
             self.engine = Kokoro(
                 str(self.directory / "kokoro-v1.0.onnx"),
                 str(self.directory / "voices-v1.0.bin"),

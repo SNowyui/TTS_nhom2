@@ -177,9 +177,13 @@ class State:
         self.error: str | None = None
         self.gpu_name = ""
         self.download = {"active": False, "done": 0, "total": 0, "file": "", "error": None}
+        # Kokoro survives precision changes. Every replacement VieNeu runtime
+        # must contend for the same lock, including during ONNX construction.
+        self.cpu_lock = threading.Lock()
         self.japanese = _japanese_status()
         self.japanese_runtime: JapaneseRuntime | None = None
         self.japanese_lock = threading.Lock()
+        self.japanese_stop = threading.Event()
 
 
 STATE = State()
@@ -301,33 +305,62 @@ def _set_download(info: dict) -> None:
         STATE.download = info
 
 
-def _set_japanese_download(done: int, total: int) -> None:
-    STATE.japanese["download"] = {"done": done, "total": total}
+def _load_japanese(state: State, stop: threading.Event) -> None:
+    def update_download(done: int, total: int) -> None:
+        with state.japanese_lock:
+            if not stop.is_set():
+                state.japanese["download"] = {"done": done, "total": total}
 
-
-def _japanese_runtime(vietnamese_runtime: Runtime) -> JapaneseRuntime:
-    """Load Kokoro on the first Japanese request, without delaying Vietnamese startup."""
-    with STATE.japanese_lock:
-        if STATE.japanese["state"] == "disabled":
-            raise HTTPException(503, SETUP_HINT)
-        if STATE.japanese_runtime is not None:
-            return STATE.japanese_runtime
-        STATE.japanese = {"state": "loading", "error": None, "download": {"done": 0, "total": 0}}
+    runtime = None
+    try:
         runtime = JapaneseRuntime(
             DATA / "models" / "ja",
-            cpu_lock=vietnamese_runtime.cpu_lock,
-            progress=_set_japanese_download,
+            cpu_lock=state.cpu_lock,
+            progress=update_download,
+            stop=stop,
         )
-        try:
-            runtime.load()
-        except Exception as exc:
-            STATE.japanese = {"state": "error", "error": f"{type(exc).__name__}: {exc}", "download": STATE.japanese["download"]}
-            runtime.close()
+        runtime.load()
+    except Exception as exc:
+        with state.japanese_lock:
+            if not stop.is_set():
+                state.japanese.update(state="error", error=f"{type(exc).__name__}: {exc}")
+        if not stop.is_set():
             log.exception("Japanese model load failed")
-            raise HTTPException(503, f"Japanese model could not be loaded: {exc}") from exc
-        STATE.japanese_runtime = runtime
-        STATE.japanese = {"state": "ready", "error": None, "download": STATE.japanese["download"]}
-        return runtime
+    else:
+        with state.japanese_lock:
+            if not stop.is_set():
+                state.japanese_runtime = runtime
+                state.japanese.update(state="ready", error=None)
+                return
+    if runtime is not None:
+        runtime.close()
+
+
+def _japanese_runtime() -> JapaneseRuntime:
+    """Start one background loader and let callers retry while it runs."""
+    with STATE.japanese_lock:
+        state = STATE.japanese["state"]
+        if state == "disabled":
+            raise HTTPException(503, SETUP_HINT)
+        if STATE.japanese_stop.is_set():
+            raise HTTPException(503, "Japanese model is shutting down")
+        if STATE.japanese_runtime is not None:
+            return STATE.japanese_runtime
+        previous_error = STATE.japanese.get("error")
+        if state != "loading":
+            worker = threading.Thread(
+                target=_load_japanese, args=(STATE, STATE.japanese_stop), name="kokoro-load", daemon=True,
+            )
+            STATE.japanese = {"state": "loading", "error": None, "download": {"done": 0, "total": 0}}
+            try:
+                worker.start()
+            except RuntimeError as exc:
+                STATE.japanese.update(state="error", error=str(exc))
+                raise HTTPException(503, "Cannot start Japanese model loader") from exc
+    detail = "Japanese model is loading. Check /api/status and try again when it is ready."
+    if previous_error:
+        detail = f"{detail} Previous attempt: {previous_error}"
+    raise HTTPException(503, detail, headers={"Retry-After": "2"})
 
 
 def _offline_missing_precision(precision: str, model_dir: Path | None) -> bool:
@@ -354,12 +387,13 @@ def _load(prefer: str, model_dir: Path | None, stop: threading.Event | None = No
         if model_dir is None and getattr(sys, "frozen", False):
             model_dir = ensure_models(DATA / "models" / "bundle", backend.precision, _set_download)
 
-        runtime = Runtime(backend, model_dir)
+        runtime = Runtime(backend, model_dir, cpu_lock=STATE.cpu_lock)
         with STATE.lock:
             if stop is not None and stop.is_set():
                 return
             STATE.backend = backend
-        runtime.load()
+        with runtime._guard():
+            runtime.load()
         runtime.load_voices(VOICES_FILE)
         runtime.warmup()
         with STATE.lock:
@@ -389,7 +423,8 @@ def _reload_runtime_async(prefer: str, model_dir: Path | None) -> None:
             STATE.error = None
         if old_runtime is not None:
             try:
-                old_runtime.close()
+                with old_runtime._guard():
+                    old_runtime.close()
             except Exception:
                 pass
         _load(prefer, model_dir, None)
@@ -429,8 +464,10 @@ async def lifespan(app: FastAPI):
     with STATE.lock:
         STATE.state, STATE.runtime, STATE.error = "loading", None, None
         STATE.backend, STATE.gpu_name = None, ""
-    STATE.japanese_runtime = None
-    STATE.japanese = _japanese_status()
+    with STATE.japanese_lock:
+        STATE.japanese_stop = threading.Event()
+        STATE.japanese_runtime = None
+        STATE.japanese = _japanese_status()
     threading.Thread(target=_load, args=(prefer, model_dir, stop_loading), daemon=True).start()
     try:
         yield
@@ -438,13 +475,17 @@ async def lifespan(app: FastAPI):
         with STATE.lock:
             stop_loading.set()
             runtime = STATE.runtime
+        with STATE.japanese_lock:
+            STATE.japanese_stop.set()
+            japanese_runtime = STATE.japanese_runtime
+            STATE.japanese_runtime = None
         stop_cleanup.set()
         await cleanup
         await asyncio.to_thread(batches.close)
         if runtime is not None:
             await asyncio.to_thread(runtime.close)
-        if STATE.japanese_runtime is not None:
-            await asyncio.to_thread(STATE.japanese_runtime.close)
+        if japanese_runtime is not None:
+            await asyncio.to_thread(japanese_runtime.close)
 
 
 app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan)
@@ -466,7 +507,7 @@ app.add_middleware(
     allow_origins=CORS_ORIGINS,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Key"],
-    expose_headers=["X-Sample-Rate", "X-Channels", "X-Sample-Format"],
+    expose_headers=["X-Sample-Rate", "X-Channels", "X-Sample-Format", "Retry-After"],
 )
 
 VOICE_ERROR_STATUS = {
@@ -539,6 +580,8 @@ def status():
     elif missing_int8:
         lock_reason = "Bản cài đặt offline hiện tại chưa có gói trọng số int8 cục bộ."
 
+    with STATE.japanese_lock:
+        japanese = {**STATE.japanese, "download": STATE.japanese["download"].copy()}
     return {
         "mode": MODE,
         "state": STATE.state,
@@ -553,7 +596,7 @@ def status():
         "error": STATE.error,
         "voice_library_error": rt.voice_library_error if rt else None,
         "download": STATE.download,
-        "japanese": STATE.japanese,
+        "japanese": japanese,
         "env_precision_locked": ENV_PRECISION_LOCKED,
         "env_precision": ENV_PRECISION if ENV_PRECISION_LOCKED else None,
         "precision_locked_reason": lock_reason,
@@ -563,7 +606,9 @@ def status():
 @app.get("/api/voices")
 def voices():
     voices = [dict(voice, lang="vi") for voice in _ready().voices()]
-    if STATE.japanese["state"] != "disabled":
+    with STATE.japanese_lock:
+        japanese_enabled = STATE.japanese["state"] != "disabled"
+    if japanese_enabled:
         voices += [voice.copy() for voice in JAPANESE_VOICES]
     return {"voices": voices}
 
@@ -629,7 +674,7 @@ def speech(req: SpeechRequest):
         if not any(character.isalnum() for character in text):
             raise HTTPException(400, "text has no pronounceable Japanese content")
         try:
-            audio = _japanese_runtime(rt).synth(text, reference)
+            audio = _japanese_runtime().synth(text, reference)
         except JapaneseTextError as exc:
             raise HTTPException(400, str(exc)) from exc
         if req.stream:
@@ -713,7 +758,7 @@ def create_batch(
         raise HTTPException(400, "unknown voice")
     document = _document(file, text)
     if japanese:
-        runtime = _japanese_runtime(runtime)
+        runtime = _japanese_runtime()
     try:
         return _batch_manager().start(runtime, document, reference, output)
     except ValueError as exc:
