@@ -29,6 +29,7 @@ proxy có TLS.
 
 - `state` nhận `loading`, `ready` hoặc `error`. `error` là chuỗi mô tả lỗi hoặc `null`.
 - `engine` nhận `onnx` hoặc `pytorch`, `device` nhận `cpu` hoặc `cuda`, và `precision` nhận `fp32`, `int8` hoặc `bf16/fp16`. Ba trường này có thể là `null` trước khi chọn xong backend. `reason` mô tả lý do chọn backend, `gpu` là tên GPU hoặc chuỗi rỗng, `load_seconds` là số giây nạp model hoặc `null`.
+- `available_cpu_precisions` liệt kê các mức có thể dùng với nguồn trọng số hiện tại. `env_precision_locked`, `env_precision` và `precision_locked_reason` cho biết lý do khóa tùy chọn. Sau một lần đổi mức thất bại, `precision_reload_error` lưu lỗi để giao diện thông báo khi mô hình cũ đã được nạp lại.
 - `sample_rate` là `48000`. `voices` là số giọng hiện có khi `ready`.
 - `voice_library_error` là thông báo khi thư viện giọng tùy chỉnh không đọc được, hoặc `null` khi bình thường. Model vẫn có thể ở trạng thái `ready` và tổng hợp bằng giọng hệ thống.
 - `download` có `active` (boolean), `done` và `total` (byte), `file` (tên tệp hoặc chuỗi rỗng), `error` (chuỗi hoặc `null`).
@@ -131,7 +132,9 @@ Ví dụ một mục SRT sau khi phân tích.
 
 ## Cài đặt và tắt ứng dụng
 
-- `GET /api/settings` trả `default_voice` và `precision`. Giá trị mặc định là `Minh Quân` và `fp32`.
-- `PUT /api/settings` lưu cấu hình vào `DATA/settings.json` và trả `200` với cấu hình đã lưu. Gửi cả hai trường để giữ lựa chọn hiện tại khi thay đổi một trường. `precision` nhận `fp32` hoặc `int8`. Khi giọng đã lưu không có trong model đang chạy, ứng dụng thử giọng mặc định rồi dùng giọng khả dụng đầu tiên.
-- Giọng mới áp dụng cho các yêu cầu tiếp theo có bỏ qua `voice`. Độ chính xác CPU áp dụng khi khởi động lại. Biến `VIENEU_PRECISION`, nếu có, được ưu tiên hơn cấu hình đã lưu.
+- `GET /api/settings` trả cấu hình đã lưu gồm `default_voice` và `precision`. Giá trị mặc định là `Thục Đoan` và `fp32`. Khi giọng đã lưu không có trong mô hình đang chạy, ứng dụng thử giọng mặc định rồi dùng giọng khả dụng đầu tiên.
+- `PUT /api/settings` lưu cấu hình vào `DATA/settings.json` và trả `200` với cấu hình đã lưu, `reloaded` và `message`. Gửi cả hai trường khi cập nhật. Giọng mới áp dụng cho yêu cầu tiếp theo có bỏ qua `voice`.
+- Trên CPU, khi chọn một mức Precision khả dụng khác với mức đang chạy, API trả `reloaded: true` và nạp mô hình trong nền. Theo dõi `state` và `precision` ở `GET /api/status`. Yêu cầu đổi mức trong lúc đang nạp trả `409`. Nếu không nạp được mức mới, máy chủ thử khôi phục mức đã chạy trước đó.
+- GPU dùng `bf16/fp16`. Trên CPU, `VIENEU_PRECISION=fp32|int8` được ưu tiên hơn cấu hình đã lưu. Cả hai trường hợp vẫn cho phép đổi giọng mặc định và giữ lựa chọn Precision CPU đã lưu.
+- Với một bộ trọng số cục bộ, yêu cầu chọn mức thiếu trọng số trả `400`. Khi khởi động với lựa chọn đã lưu không có trong bộ cục bộ, máy chủ dùng mức có sẵn và báo mức thực tế qua `GET /api/status`. Một giá trị `VIENEU_PRECISION` hợp lệ mà bộ cục bộ không hỗ trợ sẽ báo lỗi rõ ràng khi nạp mô hình.
 - `POST /api/shutdown` nhận lệnh từ địa chỉ loopback khi chạy Desktop bằng `run.py` và trả `202` với `{"ok": true}` trước khi tắt. Chế độ server và yêu cầu từ origin khác trả `403`. Nếu chạy bằng launcher không cung cấp callback tắt app thì trả `503`.

@@ -217,14 +217,14 @@
           </div>
           <div>
             <label for="settingPrecision">Độ chính xác tính toán CPU (Precision)</label>
-            <select id="settingPrecision">
-              <option value="int8">int8 (Nhanh, tiết kiệm RAM — Khuyên dùng)</option>
+            <select id="settingPrecision" aria-describedby="precisionHint" disabled>
               <option value="fp32">fp32 (Độ chính xác gốc, tốn nhiều RAM hơn)</option>
+              <option value="int8">int8 (Tiết kiệm RAM)</option>
             </select>
           </div>
         </div>
-        <p class="hint" style="margin-top: 8px;">
-          Thay đổi độ chính xác (int8 / fp32) trên CPU sẽ áp dụng ở lần khởi động lại ứng dụng tiếp theo.
+        <p id="precisionHint" class="hint" style="margin-top: 8px;">
+          Đổi Precision trên CPU sẽ nạp lại mô hình ngay sau khi lưu.
         </p>
 
         <div class="clone-actions" style="margin-top: 12px;">

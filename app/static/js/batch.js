@@ -209,9 +209,9 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
     if (clearBtn) clearBtn.disabled = running;
   }
 
-  function populateVoices(voices, preferredId = '') {
+  function populateVoices(voices, preferredId = '', previousDefault) {
     if (!voiceSelect) return;
-    const prev = voiceSelect.value;
+    const prev = voiceSelect.value === previousDefault ? '' : voiceSelect.value;
     voiceSelect.innerHTML = '';
 
     if (!voices?.length) {

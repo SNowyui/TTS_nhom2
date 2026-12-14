@@ -25,15 +25,9 @@ from urllib.request import Request, urlopen
 import uvicorn
 
 from app.download import bundle_ready
-from app.settings import read_settings
+from app.settings import DEFAULT_PRECISION, environment_precision, read_settings
 
 FROZEN = getattr(sys, "frozen", False)
-
-
-def _precision(default: str = "fp32") -> str:
-    """Same fallback as the backend: anything unknown means fp32."""
-    value = os.environ.get("VIENEU_PRECISION", default).strip().lower()
-    return value if value in ("fp32", "int8") else "fp32"
 
 
 def bundled_model_dir(root: Path | None = None, *, precision: str | None = None) -> Path | None:
@@ -48,7 +42,7 @@ def bundled_model_dir(root: Path | None = None, *, precision: str | None = None)
             return None
         root = Path(sys.executable).parent
     candidate = Path(root) / "models" / "bundle"
-    return candidate if bundle_ready(candidate, precision or _precision()) else None
+    return candidate if bundle_ready(candidate, precision or environment_precision() or DEFAULT_PRECISION) else None
 
 
 def resolve_model_dir(configured: str | None, data_dir: Path, saved_precision: str) -> Path | None:
@@ -57,7 +51,7 @@ def resolve_model_dir(configured: str | None, data_dir: Path, saved_precision: s
     if not FROZEN:
         return None
 
-    requested = _precision(saved_precision)
+    requested = environment_precision() or saved_precision
     bundled = bundled_model_dir(precision=requested)
     if bundled is not None:
         return bundled
@@ -66,15 +60,10 @@ def resolve_model_dir(configured: str | None, data_dir: Path, saved_precision: s
     if bundle_ready(cached, requested):
         return cached
 
-    # Full installers can keep working offline if a saved preference points
-    # to weights that are absent. Explicit environment overrides still win.
-    if "VIENEU_PRECISION" not in os.environ and requested != "fp32":
-        bundled = bundled_model_dir(precision="fp32")
-        if bundled is not None:
-            os.environ["VIENEU_PRECISION"] = "fp32"
-            print(f"[vieneu] {requested} weights are unavailable locally; using the installed fp32 bundle.", file=sys.stderr)
-            return bundled
-    return None
+    # Prefer a complete installed bundle to starting a download. The server
+    # selects the available precision or reports an incompatible env override.
+    alternate = "int8" if requested == DEFAULT_PRECISION else DEFAULT_PRECISION
+    return bundled_model_dir(precision=alternate)
 
 
 def check_japanese_dependencies() -> None:
@@ -208,10 +197,7 @@ def main() -> None:
         return
 
     settings = read_settings(DATA)
-    if "VIENEU_PRECISION" in os.environ and _precision() != settings.precision:
-        print(f"[vieneu] Effective CPU precision: {_precision()} (saved: {settings.precision}).", file=sys.stderr)
     model_dir = resolve_model_dir(args.model_dir, DATA, settings.precision)
-    os.environ.setdefault("VIENEU_PRECISION", settings.precision)
 
     if model_dir is not None:
         # Everything the engine opens is on disk, so a Hub call would only add a
