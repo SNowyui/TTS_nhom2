@@ -109,3 +109,16 @@ Implemented server-mode options: optional `X-API-Key` auth, origin allowlisting 
 
 - Never push directly to `main`; branch as `feat/<name>-<task>` and require at least 1 reviewer before merge.
 - Always run the existing test commands in Section 3 after edits; no new unit tests are required unless fixing a regression in core locking/downloading.
+
+---
+
+## 7. Internal TTS Microservice Roadmap & Conventions
+
+For the next phase transitioning `vieneu-tts-app` into a shared **Internal TTS Microservice** (see `internal_docs/ke-hoach-giao-viec-microservice.pdf`), follow these conventions:
+
+- **Server-mode only:** Multi-key auth, per-client rate limiting, usage logging, and the Admin UI panel activate only when `VIENEU_MODE=server`; `desktop` mode must keep its existing behavior unchanged.
+- **API Keys & Storage:** Store client keys in `DATA` as SHA-256 hashes (never store or log plain-text keys), while keeping single-key `VIENEU_API_KEY` backward compatible.
+- **Admin Endpoints (`X-Admin-Key` vs `VIENEU_ADMIN_KEY`):**
+  - `POST /api/admin/keys`, `GET /api/admin/keys`, `POST /api/admin/keys/{client_id}/revoke`, and `GET /api/admin/usage` (disabled with `403` when `VIENEU_ADMIN_KEY` is unset).
+- **Audio Formats & CPU Queue:** `mp3` and `ogg` outputs apply only to `stream=false` (or Batch results); return `400` if `POST /api/speech` receives `stream=true` with `format` `mp3`/`ogg`. `POST /api/batch` must share the CPU admission policy with `POST /api/speech` and `POST /api/voices`.
+- **Batch Webhooks:** When `webhook_url` is provided, POST status JSON (`job_id`, `state`, `result_url`, `error`, `timestamp`) with optional `X-VieNeu-Signature: sha256=<hex>` (HMAC-SHA256 over the raw body).
