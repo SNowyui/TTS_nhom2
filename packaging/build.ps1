@@ -1,5 +1,5 @@
 # Builds the distributable Windows app (CPU).
-#   default : thin installer (~55 MB) - the app downloads the model on first launch
+#   default : thin installer - the app downloads the model on first launch
 #   -Full   : bundles the ~600 MB weights for offline-only installs
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\build.ps1
@@ -93,4 +93,4 @@ if ($iscc) {
 
 $folderMb = [math]::Round((Get-ChildItem (Join-Path $root 'dist\VieNeuTTS') -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
 $zipMb = [math]::Round((Get-Item $zip).Length / 1MB)
-Write-Host "== done: dist\VieNeuTTS ($folderMb MB) -> release\$(Split-Path $zip -Leaf) ($zipMb MB) =="
+Write-Host "== done: dist\VieNeuTTS ($folderMb MiB) -> release\$(Split-Path $zip -Leaf) ($zipMb MiB) =="
