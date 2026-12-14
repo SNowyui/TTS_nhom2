@@ -104,10 +104,50 @@ async function readErrorDetail(res, fallback) {
   }
 }
 
-export async function fetchStatus() {
-  const res = await apiFetch('/api/status');
+export async function fetchStatus(signal) {
+  const res = await apiFetch('/api/status', { signal });
   if (!res.ok) throw new Error(await readErrorDetail(res, 'Không lấy được trạng thái máy chủ'));
   return res.json();
+}
+
+export function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function retryAfterJapaneseLoad(send, voice, signal) {
+  const response = await send();
+  if (!voice?.startsWith('ja:') || response.status !== 503) return response;
+  const retry = Number(response.headers.get('Retry-After'));
+  if (!Number.isFinite(retry) || retry <= 0) return response;
+
+  while (true) {
+    await sleep(retry * 1000, signal);
+    const { japanese, state, error } = await fetchStatus(signal);
+    if (state === 'error') throw new Error(error || 'Không nạp được mô hình.');
+    if (japanese?.state === 'ready') {
+      if (state === 'loading') continue; // VieNeu is switching precision.
+      return send();
+    }
+    if (japanese?.state !== 'loading') {
+      throw new Error(japanese?.error || 'Không thể tải mô hình tiếng Nhật. Hãy thử lại.');
+    }
+  }
 }
 
 export async function fetchVoices() {
@@ -118,12 +158,13 @@ export async function fetchVoices() {
 }
 
 export async function requestSpeech({ text, voice, stream, signal }) {
-  const res = await apiFetch('/api/speech', {
+  const send = () => apiFetch('/api/speech', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, voice, stream }),
     signal,
   });
+  const res = await retryAfterJapaneseLoad(send, voice, signal);
   if (!res.ok) {
     throw new Error(await readErrorDetail(res, `Tổng hợp giọng thất bại (${res.status})`));
   }
@@ -189,10 +230,11 @@ export async function startBatch({ file, text, voice, output }) {
   if (voice) form.append('voice', voice);
   form.append('output', output || 'wav');
 
-  const res = await apiFetch('/api/batch', {
+  const send = () => apiFetch('/api/batch', {
     method: 'POST',
     body: form,
   });
+  const res = await retryAfterJapaneseLoad(send, voice);
   if (!res.ok) {
     throw new Error(await readErrorDetail(res, 'Không thể bắt đầu tác vụ đọc tài liệu'));
   }

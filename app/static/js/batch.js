@@ -1,4 +1,4 @@
-import { getApiKey } from './api.js';
+import { getApiKey, retryAfterJapaneseLoad, sleep } from './api.js';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 const CREATE_TIMEOUT_MS = 30_000;
@@ -53,27 +53,8 @@ async function ensureAuthorized(res) {
   return res;
 }
 
-function sleep(ms, signal) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'));
-      return;
-    }
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      cleanup();
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    const cleanup = () => signal?.removeEventListener('abort', onAbort);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
 async function fetchWithTimeout(url, options, timeoutMs, parentSignal) {
+  if (parentSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const controller = new AbortController();
   let timedOut = false;
 
@@ -493,7 +474,7 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
         formData.append('text', text);
       }
 
-      const createRes = await fetchWithTimeout(
+      const send = () => fetchWithTimeout(
         '/api/batch',
         {
           method: 'POST',
@@ -503,6 +484,7 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
         CREATE_TIMEOUT_MS,
         abortController.signal
       );
+      const createRes = await retryAfterJapaneseLoad(send, voice, abortController.signal);
 
       if (!createRes.ok) {
         throw new Error(await extractErrorMessage(createRes));
