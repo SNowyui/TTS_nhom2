@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 from _thread import LockType
@@ -20,7 +21,7 @@ import numpy as np
 import requests
 
 from .backend import SAMPLE_RATE
-from .text_proc import split_sentences
+from .text_proc import JAPANESE_TEXT, split_sentences
 
 try:
     import soxr
@@ -68,6 +69,25 @@ def resolve_japanese_voice(voice: str) -> str | None:
 
 class JapaneseTextError(ValueError):
     pass
+
+
+# Japanese writing can omit the space after ASCII punctuation. Restrict the
+# extra period rule to Japanese text so decimals and Latin abbreviations survive.
+_ASCII_END = re.compile(
+    rf'(?:[!?]+|(?<={JAPANESE_TEXT.pattern})\.(?!\.))[」』）】〕〉》”’")]*'
+)
+
+
+def _stream_sentences(text: str):
+    # Preserve line breaks before the shared normalizer collapses whitespace.
+    for line in text.splitlines():
+        for sentence in split_sentences(line):
+            start = 0
+            for match in _ASCII_END.finditer(sentence):
+                yield sentence[start:match.end()].strip()
+                start = match.end()
+            if start < len(sentence):
+                yield sentence[start:].strip()
 
 
 def japanese_tagger():
@@ -232,7 +252,7 @@ class JapaneseRuntime:
     def iter_audio(self, text: str, voice: str, cancel: threading.Event):
         """Render one sentence at a time, releasing the CPU before every yield."""
         generated = False
-        for sentence in split_sentences(text):
+        for sentence in _stream_sentences(text):
             if cancel.is_set():
                 return
             if not any(char.isalnum() for char in sentence):
