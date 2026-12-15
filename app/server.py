@@ -12,15 +12,18 @@ import io
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
 import wave
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
@@ -67,6 +70,7 @@ from .japanese import (
     resolve_japanese_voice,
 )
 from .settings import CPU_PRECISIONS, DEFAULT_VOICE, Settings, environment_precision, read_settings, write_settings
+from .usage import UsageMiddleware, UsageStore
 
 log = logging.getLogger("vieneu.app")
 STATIC = Path(__file__).parent / "static"
@@ -137,6 +141,7 @@ if MODE not in {"desktop", "server"}:
     raise ValueError("VIENEU_MODE must be 'desktop' or 'server'")
 
 API_KEY = os.environ.get("VIENEU_API_KEY", "")
+ADMIN_KEY = os.environ.get("VIENEU_ADMIN_KEY", "").encode("utf-8")
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.environ.get("VIENEU_CORS_ORIGINS", "").split(",")
@@ -260,7 +265,11 @@ class ServerMiddleware:
         method = scope.get("method", "")
         headers = dict(scope.get("headers", []))
         preflight = method == "OPTIONS" and b"origin" in headers and b"access-control-request-method" in headers
-        if (
+        if path == "/api/admin/usage" and not preflight:
+            if not ADMIN_KEY or not hmac.compare_digest(headers.get(b"x-admin-key", b""), ADMIN_KEY):
+                await JSONResponse({"detail": "Admin access denied"}, status_code=403)(scope, receive, send)
+                return
+        elif (
             self.api_key
             and path.startswith("/api/")
             and path != "/api/health"
@@ -275,6 +284,18 @@ class ServerMiddleware:
                 )
                 await response(scope, receive, send)
                 return
+
+        # Authenticated client IDs take precedence over optional single-key labels.
+        state = scope.setdefault("state", {})
+        if "client_id" not in state:
+            label = headers.get(b"x-client-id", b"").strip()
+            fallback = "legacy" if self.api_key else "anonymous"
+            if (label and len(label) <= 128 and label.isascii()
+                    and not hmac.compare_digest(label, self.api_key)
+                    and not hmac.compare_digest(label, ADMIN_KEY)):
+                state["client_id"] = label.decode("ascii")
+            else:
+                state["client_id"] = fallback
 
         backend = self.state.backend
         if (
@@ -550,11 +571,15 @@ app.add_middleware(
     queue_limiter=CPU_QUEUE,
     state=STATE,
 )
+if MODE == "server":
+    usage_store = UsageStore(DATA / "usage.db")
+    app.add_middleware(UsageMiddleware, store=usage_store)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "X-API-Key"],
+    allow_headers=["Content-Type", "X-API-Key", "X-Admin-Key", "X-Client-ID"],
     expose_headers=["X-Sample-Rate", "X-Channels", "X-Sample-Format", "Retry-After"],
 )
 
@@ -572,11 +597,19 @@ async def voice_library_error(_request, exc: VoiceLibraryError):
     return JSONResponse({"detail": str(exc)}, status_code=VOICE_ERROR_STATUS[type(exc)])
 
 
+AudioFormat = Literal["wav", "mp3", "ogg", "pcm"]
+AUDIO_MIME = {"wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg", "pcm": "audio/pcm"}
+
+
 class SpeechRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
     voice: str | None = None
     lang: Literal["vi", "ja"] | None = None
-    stream: bool = True
+    stream: bool = Field(default=True, description="Only PCM supports live streaming.")
+    format: AudioFormat | None = Field(
+        default=None, description="Defaults to PCM for streaming and WAV for files. "
+        "Selecting wav, mp3 or ogg alone requests a file.",
+    )
 
 
 class RenameVoiceRequest(BaseModel):
@@ -612,6 +645,23 @@ def _voice_name(name: str) -> str:
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+def _epoch(value: datetime | None) -> float | None:
+    if value is None:
+        return None
+    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp()
+
+
+if MODE == "server":
+    @app.get("/api/admin/usage")
+    def admin_usage(client_id: str | None = None, start: datetime | None = None,
+                    end: datetime | None = None):
+        """Filter by [start, end) in ISO 8601 (default UTC). Error rate is a fraction."""
+        lower, upper = _epoch(start), _epoch(end)
+        if lower is not None and upper is not None and lower >= upper:
+            raise HTTPException(400, "start must precede end")
+        return usage_store.summary(client_id, lower, upper)
 
 
 @app.get("/api/status")
@@ -711,47 +761,115 @@ class _PcmResponse(StreamingResponse):
             self.session.close()
 
 
-@app.post("/api/speech")
-def speech(req: SpeechRequest):
-    rt = _ready()
+class _JapanesePcmResponse(_PcmResponse):
+    async def stream_response(self, send: Send) -> None:
+        # Delay the 200 until the first sentence passes phonemization. Starlette
+        # can still cancel the producer if the client leaves during inference.
+        chunks = self.body_iterator
+        try:
+            first = await anext(chunks)
+        except JapaneseTextError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        async def frames():
+            yield first
+            async for chunk in chunks:
+                yield chunk
+
+        self.body_iterator = frames()
+        await super().stream_response(send)
+
+
+def encode_audio(pcm: bytes, format: AudioFormat) -> bytes:
+    """Encode mono s16le PCM at SAMPLE_RATE, including joined Batch chunks."""
+    if format == "pcm":
+        return pcm
+    buf = io.BytesIO()
+    if format == "wav":
+        with wave.open(buf, "wb") as wav:
+            wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+            wav.writeframes(pcm)
+        return buf.getvalue()
+
+    codecs = {"mp3": ("MPEG_LAYER_III", "libmp3lame"), "ogg": ("VORBIS", "libvorbis")}
+    if format not in codecs:
+        raise ValueError("unsupported audio format")
+    subtype, codec = codecs[format]
+    try:
+        import soundfile as sf
+
+        sf.write(buf, np.frombuffer(pcm, dtype="<i2"), SAMPLE_RATE,
+                 format=format.upper(), subtype=subtype)
+        return buf.getvalue()
+    except (ImportError, OSError, RuntimeError, ValueError):
+        # Older libsndfile builds lack MPEG encoding.
+        try:
+            return subprocess.run(
+                ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le",
+                 "-ar", str(SAMPLE_RATE), "-ac", "1", "-i", "pipe:0",
+                 "-c:a", codec, "-f", format, "pipe:1"],
+                input=pcm, capture_output=True, check=True, timeout=120,
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"Cannot encode {format} with soundfile or ffmpeg") from exc
+
+
+def _track_text(request: Request | None, chars: int, voice: str | None, lang: str) -> None:
+    if request is not None and (usage := getattr(request.state, "usage", None)) is not None:
+        usage.text_chars = chars
+        usage.voice = voice
+        usage.lang = lang
+
+
+@app.post("/api/speech", response_class=Response, responses={
+    200: {"content": {mime: {"schema": {"type": "string", "format": "binary"}}
+                      for mime in AUDIO_MIME.values()}},
+})
+def speech(req: SpeechRequest, request: Request = None):
     text = req.text.strip()
+    japanese = req.lang == "ja" or (req.voice or "").startswith("ja:")
+    lang = "ja" if japanese else "vi"
+    _track_text(request, len(text), req.voice, lang)
     if not text:
         raise HTTPException(400, "empty text")
 
-    if req.lang == "ja" or (req.voice is not None and req.voice.startswith("ja:")):
+    # Preserve legacy PCM streaming when both options are omitted.
+    stream = req.stream if "stream" in req.model_fields_set else req.format in (None, "pcm")
+    output = req.format or ("pcm" if stream else "wav")
+    if stream and output != "pcm":
+        raise HTTPException(400, "stream=true requires format=pcm")
+
+    rt = _ready()
+    voice = req.voice
+    if voice is None:
+        voice = "ja:jf_alpha" if japanese else _preferred_voice(rt)
+        _track_text(request, len(text), voice, lang)
+
+    if japanese:
         if req.lang == "vi":
             raise HTTPException(400, "voice language conflicts with lang=vi")
-        voice = req.voice if req.voice is not None else "ja:jf_alpha"
         reference = resolve_japanese_voice(voice)
         if reference is None:
             raise HTTPException(400, "unknown Japanese voice")
         if not any(character.isalnum() for character in text):
             raise HTTPException(400, "text has no pronounceable Japanese content")
+        runtime = _japanese_runtime()
+        if stream:
+            return _JapanesePcmResponse(Stream(runtime, text, reference))
         try:
-            audio = _japanese_runtime().synth(text, reference)
+            audio = runtime.synth(text, reference)
         except JapaneseTextError as exc:
             raise HTTPException(400, str(exc)) from exc
-        if req.stream:
-            # Kokoro renders the entire utterance. Complete synthesis before
-            # sending headers so input errors return JSON instead of a broken stream.
-            chunks = (pcm16(audio[start:start + 4800]) for start in range(0, len(audio), 4800))
-            return StreamingResponse(chunks, media_type="audio/pcm", headers=PCM_HEADERS)
-        return _wav_response(audio)
+    else:
+        if stream:
+            return _PcmResponse(rt.open_stream(text, voice))
+        audio = rt.synth(text, voice)
 
-    voice = req.voice if req.voice is not None else _preferred_voice(rt)
-    if req.stream:
-        return _PcmResponse(rt.open_stream(text, voice))
-    return _wav_response(rt.synth(text, voice))
-
-
-def _wav_response(audio) -> Response:
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(SAMPLE_RATE)
-        w.writeframes(pcm16(audio))
-    return Response(buf.getvalue(), media_type="audio/wav")
+    try:
+        body = encode_audio(pcm16(audio), output)
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return Response(body, media_type=AUDIO_MIME[output], headers=PCM_HEADERS if output == "pcm" else None)
 
 
 @upload_router.post("/api/voices", responses={413: {"description": "Audio upload is too large"}})
@@ -803,6 +921,7 @@ def create_batch(
     text: str | None = Form(None),
     voice: str | None = Form(None),
     output: BatchFormat = Form("wav"),
+    request: Request = None,
 ):
     runtime = _ready()
     voice = _preferred_voice(runtime) if voice is None else voice.strip()
@@ -811,6 +930,7 @@ def create_batch(
     if reference is None:
         raise HTTPException(400, "unknown voice")
     document = _document(file, text)
+    _track_text(request, sum(len(s.text) for s in document.segments), voice, "ja" if japanese else "vi")
     if japanese:
         runtime = _japanese_runtime()
     try:
