@@ -11,6 +11,8 @@ Bản Tuần 1 để nhóm duyệt. Ví dụ dùng `http://127.0.0.1:8765`, đ�
 | `VIENEU_API_KEY` | Không đặt hoặc để rỗng thì tắt xác thực. Trong `server` mode, nếu có giá trị thì mọi `/api/*` trừ `/api/health` yêu cầu header `X-API-Key` khớp chính xác. Khóa không được ghi vào log hoặc phản hồi. |
 | `VIENEU_CORS_ORIGINS` | Danh sách origin trình duyệt được phép, phân cách bằng dấu phẩy (ví dụ `https://app.example,https://admin.example`). Mặc định rỗng, không cho phép cross-origin. Không thêm dấu `/` sau hostname. |
 | `VIENEU_CPU_QUEUE_SIZE` | Số request được chờ ngoài một request CPU đang chạy; mặc định `4`, nhận số nguyên không âm. Áp dụng cho `POST /api/speech` và `POST /api/voices` trong server mode trên CPU. Hết chỗ trả `429` và `Retry-After: 1`; `0` chỉ nhận tối đa một request tại một thời điểm. |
+| `VIENEU_WEBHOOK_ORIGINS` | Danh sách origin đích cho batch webhook, phân cách bằng dấu phẩy. Ví dụ `https://learning.example,http://worker:9000`. Chế độ desktop cũng chấp nhận đích loopback. |
+| `VIENEU_WEBHOOK_TIMEOUT` | Thời gian chờ kết nối và đọc phản hồi cho mỗi lần gửi webhook, tính bằng giây. Mặc định `5`. |
 
 `GET /` trả giao diện HTML. Đặt tài nguyên giao diện trong `app/static/` và tham chiếu qua `/static/<đường-dẫn-tương-đối>`.
 
@@ -102,12 +104,18 @@ preflight không cần API key.
 | Endpoint | Yêu cầu và phản hồi |
 | --- | --- |
 | `POST /api/batch/preview` | Multipart với `file` (`.txt`, `.srt`, `.docx`) hoặc `text` (văn bản dán). Trả `200` với `format` và mảng `segments`. Có thể preview trong khi model đang tải. |
-| `POST /api/batch` | Cùng trường `file` hoặc `text` như preview, thêm `voice` (mặc định theo cài đặt) và `output` (`wav` hoặc `zip`, mặc định `wav`). Trả `202` với trạng thái tác vụ. |
+| `POST /api/batch` | Cùng trường `file` hoặc `text` như preview. Nhận `voice`, `output` (`wav` cho một tệp hoặc `zip` cho một tệp mỗi đoạn), `format` (`wav`, `mp3` hoặc `ogg`), `webhook_url` và `webhook_secret` tùy chọn. `output` và `format` mặc định là `wav`. Trả `202` với trạng thái tác vụ. |
 | `GET /api/batch/{id}` | Trả `id`, `state`, `completed`, `total`, `cancel_requested` và `error`. Trạng thái gồm `queued`, `running`, `ready`, `cancelled` và `error`. Khi `ready`, trả thêm `result_url`. |
-| `GET /api/batch/{id}/result` | Trả `audio/wav` hoặc `application/zip` dưới dạng tệp tải xuống. Tác vụ chưa có kết quả trả `409`. |
+| `GET /api/batch/{id}/result` | Trả tệp tải xuống với MIME `audio/wav`, `audio/mpeg`, `audio/ogg` hoặc `application/zip`. Tác vụ chưa có kết quả trả `409`. |
 | `DELETE /api/batch/{id}` | Nhận yêu cầu hủy và trả `202` với trạng thái tác vụ. Kiểm tra lại `GET /api/batch/{id}` để xác nhận `cancelled`. Tác vụ đã ở `ready` hoặc `error` trả `409`. |
 
 ID chưa tồn tại hoặc đã hết hạn trả `404`. Upload file quá 10 MiB trả `413`. Batch có một worker với số chỗ chờ bằng `VIENEU_CPU_QUEUE_SIZE`. Khi đầy, thụ lý batch mới trả `429` với `Retry-After: 1`. Batch dùng cùng khóa CPU với tổng hợp và nhân bản giọng. Hủy dừng sau khung inference đang chạy, hoặc dừng ngay khi job đang chờ khóa. Kết quả và bản ghi hết hạn sau một giờ kể từ khi job kết thúc. File đang được tải giữ đến khi tải xong. Kết quả được lưu tạm trong `DATA/batch`.
+
+### Webhook khi batch kết thúc
+
+Khi có `webhook_url`, server gửi `POST` với JSON gồm `job_id`, `state`, `result_url`, `error` và `timestamp` UTC. Các trạng thái phát webhook là `ready` và `error`. `result_url` là đường dẫn tương đối trong ứng dụng khi `ready` và là `null` khi `error`. Nếu có `webhook_secret`, header `X-VieNeu-Signature` chứa `sha256=<hex>` tính bằng HMAC-SHA256 trên đúng bytes của body.
+
+Webhook có tối đa ba lần gửi. Lỗi kết nối, timeout, HTTP `408`, `429` và `5xx` được thử lại. Gửi webhook diễn ra trong worker riêng và kết quả batch vẫn có thể tải nếu đích callback lỗi. Phản hồi chuyển hướng kết thúc lượt gửi. Một yêu cầu có webhook có thể nhận `429` khi hàng đợi gửi webhook đã đầy.
 
 ### Đoạn văn bản và mốc thời gian
 

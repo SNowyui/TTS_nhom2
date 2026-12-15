@@ -96,6 +96,11 @@ class TestTextProc(unittest.TestCase):
                          ["来週また連絡します、", "明日は休みです。"])
         self.assertEqual(chunk_text("東京に行きます", 3), ["東京に", "行き", "ます"])
 
+    def test_japanese_chunk_preserves_final_word(self):
+        prefix = "東京" * 124
+        text = prefix + "大学。"
+        self.assertEqual(chunk_text(text), [prefix, "大学。"])
+
     def test_japanese_terminal_marks_are_not_a_separate_job(self):
         text = "あ" * 250 + "。"
         chunks = chunk_text(text)

@@ -10,30 +10,32 @@ import asyncio
 import hmac
 import io
 import logging
+import math
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
-import wave
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-import numpy as np
 from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import AnyHttpUrl, BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .audio_formats import AUDIO_MEDIA_TYPES, open_mono_pcm16_writer
+from .audio_formats import AudioFormat as BatchAudioFormat
 from .backend import (
     SAMPLE_RATE,
     Backend,
@@ -149,6 +151,17 @@ CORS_ORIGINS = [
 ]
 
 
+def _webhook_origin(url: AnyHttpUrl) -> tuple[str, str | None, int | None]:
+    return url.scheme, url.host, url.port
+
+
+WEBHOOK_ORIGINS = frozenset(
+    _webhook_origin(AnyHttpUrl(origin.strip()))
+    for origin in os.environ.get("VIENEU_WEBHOOK_ORIGINS", "").split(",")
+    if origin.strip()
+)
+
+
 def _cpu_queue_size() -> int:
     value = os.environ.get("VIENEU_CPU_QUEUE_SIZE", "4")
     try:
@@ -158,6 +171,16 @@ def _cpu_queue_size() -> int:
     if size < 0:
         raise ValueError("VIENEU_CPU_QUEUE_SIZE must be a non-negative integer")
     return size
+
+
+def _webhook_timeout() -> float:
+    try:
+        timeout = float(os.environ.get("VIENEU_WEBHOOK_TIMEOUT", "5"))
+    except ValueError as exc:
+        raise ValueError("VIENEU_WEBHOOK_TIMEOUT must be a positive number") from exc
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("VIENEU_WEBHOOK_TIMEOUT must be a positive number")
+    return timeout
 
 
 DATA = _user_data_dir()
@@ -521,7 +544,7 @@ async def lifespan(app: FastAPI):
         )
 
     DATA.mkdir(parents=True, exist_ok=True)
-    batches = BatchManager(DATA / "batch", capacity=CPU_QUEUE.capacity)
+    batches = BatchManager(DATA / "batch", capacity=CPU_QUEUE.capacity, webhook_timeout=_webhook_timeout())
     stop_cleanup = asyncio.Event()
     cleanup = asyncio.create_task(_expire_batches(batches, stop_cleanup))
     app.state.batches = batches
@@ -598,7 +621,7 @@ async def voice_library_error(_request, exc: VoiceLibraryError):
 
 
 AudioFormat = Literal["wav", "mp3", "ogg", "pcm"]
-AUDIO_MIME = {"wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg", "pcm": "audio/pcm"}
+AUDIO_MIME = {**AUDIO_MEDIA_TYPES, "pcm": "audio/pcm"}
 
 
 class SpeechRequest(BaseModel):
@@ -781,28 +804,21 @@ class _JapanesePcmResponse(_PcmResponse):
 
 
 def encode_audio(pcm: bytes, format: AudioFormat) -> bytes:
-    """Encode mono s16le PCM at SAMPLE_RATE, including joined Batch chunks."""
+    """Encode mono s16le PCM at SAMPLE_RATE using the shared audio writer."""
     if format == "pcm":
         return pcm
-    buf = io.BytesIO()
-    if format == "wav":
-        with wave.open(buf, "wb") as wav:
-            wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
-            wav.writeframes(pcm)
-        return buf.getvalue()
-
-    codecs = {"mp3": ("MPEG_LAYER_III", "libmp3lame"), "ogg": ("VORBIS", "libvorbis")}
-    if format not in codecs:
+    if format not in AUDIO_MEDIA_TYPES:
         raise ValueError("unsupported audio format")
-    subtype, codec = codecs[format]
+    buf = io.BytesIO()
     try:
-        import soundfile as sf
-
-        sf.write(buf, np.frombuffer(pcm, dtype="<i2"), SAMPLE_RATE,
-                 format=format.upper(), subtype=subtype)
+        with open_mono_pcm16_writer(buf, format, SAMPLE_RATE) as write:
+            write(pcm)
         return buf.getvalue()
     except (ImportError, OSError, RuntimeError, ValueError):
+        if format == "wav":
+            raise
         # Older libsndfile builds lack MPEG encoding.
+        codec = {"mp3": "libmp3lame", "ogg": "libvorbis"}[format]
         try:
             return subprocess.run(
                 ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le",
@@ -915,6 +931,22 @@ def preview_document(file: UploadFile | None = File(None), text: str | None = Fo
     return asdict(_document(file, text))
 
 
+def _batch_webhook_url(url: AnyHttpUrl | None, secret: str | None) -> str | None:
+    if url is None:
+        if secret is not None:
+            raise HTTPException(400, "webhook_secret requires webhook_url")
+        return None
+
+    if url.username is not None or url.password is not None or url.fragment is not None:
+        raise HTTPException(400, "webhook_url must not contain credentials or a fragment")
+    address = str(url)
+    target = urlsplit(address)
+    local_desktop = MODE == "desktop" and target.hostname in {"localhost", "127.0.0.1", "::1"}
+    if _webhook_origin(url) not in WEBHOOK_ORIGINS and not local_desktop:
+        raise HTTPException(400, "webhook_url origin is not allowed by VIENEU_WEBHOOK_ORIGINS")
+    return address
+
+
 @upload_router.post("/api/batch", status_code=202)
 def create_batch(
     file: UploadFile | None = File(None),
@@ -922,7 +954,11 @@ def create_batch(
     voice: str | None = Form(None),
     output: BatchFormat = Form("wav"),
     request: Request = None,
+    audio_format: Annotated[BatchAudioFormat, Form(alias="format")] = "wav",
+    webhook_url: Annotated[AnyHttpUrl | None, Form()] = None,
+    webhook_secret: Annotated[str | None, Form()] = None,
 ):
+    callback = _batch_webhook_url(webhook_url, webhook_secret)
     runtime = _ready()
     voice = _preferred_voice(runtime) if voice is None else voice.strip()
     japanese = voice.startswith("ja:")
@@ -934,7 +970,10 @@ def create_batch(
     if japanese:
         runtime = _japanese_runtime()
     try:
-        return _batch_manager().start(runtime, document, reference, output)
+        return _batch_manager().start(
+            runtime, document, reference, output,
+            audio_format=audio_format, webhook_url=callback, webhook_secret=webhook_secret,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -955,7 +994,7 @@ def cancel_batch(job_id: str):
 class _BatchResult(FileResponse):
     def __init__(self, path: Path, release, name: str):
         self.release = release
-        media_type = "audio/wav" if path.suffix == ".wav" else "application/zip"
+        media_type = "application/zip" if path.suffix == ".zip" else AUDIO_MEDIA_TYPES[path.suffix[1:]]
         super().__init__(path, filename=name, media_type=media_type)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
