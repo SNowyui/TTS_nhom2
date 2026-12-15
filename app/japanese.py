@@ -20,6 +20,12 @@ import numpy as np
 import requests
 
 from .backend import SAMPLE_RATE
+from .text_proc import split_sentences
+
+try:
+    import soxr
+except (ImportError, OSError):
+    soxr = None
 
 log = logging.getLogger("vieneu.app.japanese")
 
@@ -209,13 +215,14 @@ class JapaneseRuntime:
         if not samples.size:
             raise ValueError("Kokoro returned empty audio")
         if sample_rate != SAMPLE_RATE:
-            # Kokoro v1.0 emits 24 kHz; linearly interpolate to the app's
-            # stable 48 kHz PCM contract without adding another DSP dependency.
-            output_size = round(samples.size * SAMPLE_RATE / sample_rate)
-            x = np.arange(samples.size, dtype=np.float64)
-            samples = np.interp(
-                np.linspace(0, samples.size - 1, output_size), x, samples
-            ).astype(np.float32)
+            if soxr is not None:
+                samples = soxr.resample(samples, sample_rate, SAMPLE_RATE, quality="HQ")
+            else:
+                output_size = round(samples.size * SAMPLE_RATE / sample_rate)
+                x = np.arange(samples.size, dtype=np.float64)
+                samples = np.interp(
+                    np.linspace(0, samples.size - 1, output_size), x, samples
+                ).astype(np.float32)
         return np.clip(samples, -1.0, 1.0)
 
     def synth(self, text: str, voice: str) -> np.ndarray:
@@ -223,23 +230,27 @@ class JapaneseRuntime:
             return self._generate(text, voice)
 
     def iter_audio(self, text: str, voice: str, cancel: threading.Event):
-        """Generate away from the event loop and yield bounded PCM chunks."""
-        while not cancel.is_set():
-            if self._cpu_lock.acquire(timeout=0.05):
-                break
-        else:
-            return
-
-        try:
+        """Render one sentence at a time, releasing the CPU before every yield."""
+        generated = False
+        for sentence in split_sentences(text):
             if cancel.is_set():
                 return
-            samples = self._generate(text, voice)
-        finally:
-            self._cpu_lock.release()
+            if not any(char.isalnum() for char in sentence):
+                continue
+            while not self._cpu_lock.acquire(timeout=0.05):
+                if cancel.is_set():
+                    return
+            try:
+                if cancel.is_set():
+                    return
+                samples = self._generate(sentence, voice)
+            finally:
+                self._cpu_lock.release()
 
-        # Kokoro has generated the entire utterance; delivery can proceed
-        # without holding the shared inference lock.
-        for start in range(0, len(samples), 4800):
-            if cancel.is_set():
-                return
-            yield samples[start:start + 4800]
+            generated = True
+            for start in range(0, len(samples), 4800):
+                if cancel.is_set():
+                    return
+                yield samples[start:start + 4800]
+        if not generated and not cancel.is_set():
+            raise JapaneseTextError("text has no pronounceable Japanese content")
