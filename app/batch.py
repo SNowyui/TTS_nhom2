@@ -1,22 +1,30 @@
 """Document parsing, background synthesis and temporary batch results."""
 from __future__ import annotations
 
+import hmac
 import io
+import json
 import logging
 import shutil
 import threading
 import time
-import wave
 import zipfile
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPException as HTTPTransportError
 from pathlib import Path
 from typing import BinaryIO, Literal
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from xml.etree import ElementTree
 
 import numpy as np
 
+from .audio_formats import AudioFormat, audio_format_available, open_mono_pcm16_writer
 from .backend import SAMPLE_RATE, Runtime, pcm16
 from .text_proc import chunk_text, parse_srt_text
 
@@ -27,6 +35,7 @@ CLEANUP_INTERVAL_SECONDS = 30
 MAX_WAV_PCM_BYTES = (2**32 - 37) & ~1
 BYTES_PER_MILLISECOND = SAMPLE_RATE * 2 // 1000
 COPY_BYTES = 256 * 1024
+WEBHOOK_ATTEMPTS = 3
 BatchFormat = Literal["wav", "zip"]
 
 
@@ -143,20 +152,13 @@ def _synthesize(runtime: Runtime, text: str, voice: str | dict, cancel: threadin
     _check_cancel(cancel)
 
 
-@contextmanager
-def _wav(path: Path):
-    with wave.open(str(path), "wb") as wav:
-        wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
-        yield wav
-
-
-def _write_pcm(wav, chunks) -> None:
+def _write_pcm(write: Callable[[bytes], None], chunks: Iterable[bytes]) -> None:
     size = 0
     for block in chunks:
         size += len(block)
         if size > MAX_WAV_PCM_BYTES:
             raise ValueError("audio exceeds the WAV size limit")
-        wav.writeframesraw(block)
+        write(block)
 
 
 def _place_cue(pcm: BinaryIO, segment: Segment, chunks) -> None:
@@ -191,6 +193,14 @@ class _Job:
     error: str | None = None
     finished_at: float | None = None
     readers: int = 0
+    audio_format: AudioFormat = "wav"
+    webhook_url: str | None = field(default=None, repr=False)
+    webhook_secret: str | None = field(default=None, repr=False)
+
+    @property
+    def result_name(self) -> str:
+        extension = "zip" if self.output == "zip" else self.audio_format
+        return f"result.{extension}"
 
     def snapshot(self) -> dict:
         status = {
@@ -202,10 +212,66 @@ class _Job:
         return status
 
 
+def _webhook_message(
+    status: dict, secret: str | None
+) -> tuple[bytes, dict[str, str]]:
+    payload = {
+        "job_id": status["id"],
+        "state": status["state"],
+        "result_url": status.get("result_url"),
+        "error": status["error"],
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+
+    if secret:
+        digest = hmac.new(secret.encode("utf-8"), body, "sha256").hexdigest()
+        headers["X-VieNeu-Signature"] = f"sha256={digest}"
+
+    return body, headers
+
+
+def _deliver_webhook(
+    job_id: str,
+    url: str,
+    body: bytes,
+    headers: dict[str, str],
+    timeout: float,
+    stop: threading.Event,
+) -> None:
+    target = urlsplit(url)
+    path = target.path or "/"
+    if target.query:
+        path += f"?{target.query}"
+    connect = HTTPSConnection if target.scheme == "https" else HTTPConnection
+    for attempt in range(WEBHOOK_ATTEMPTS):
+        if stop.is_set():
+            return
+        try:
+            with closing(connect(target.hostname, target.port, timeout=timeout)) as connection:
+                connection.request("POST", path, body=body, headers=headers)
+                with connection.getresponse() as response:
+                    status = response.status
+        except (OSError, HTTPTransportError):
+            pass
+        else:
+            if 200 <= status < 300:
+                return
+            if status not in (408, 429) and not 500 <= status < 600:
+                log.warning("Batch webhook for %s returned HTTP %d", job_id, status)
+                return
+        if attempt + 1 < WEBHOOK_ATTEMPTS and stop.wait(0.25 * 2 ** attempt):
+            return
+    log.warning("Batch webhook for %s failed after %d attempts", job_id, WEBHOOK_ATTEMPTS)
+
+
 class BatchManager:
     """One background worker and a bounded number of pending jobs."""
 
-    def __init__(self, directory: Path, capacity: int, ttl: float = BATCH_TTL_SECONDS):
+    def __init__(
+        self, directory: Path, capacity: int, ttl: float = BATCH_TTL_SECONDS, *, webhook_timeout: float = 5,
+    ):
         self.directory = directory.resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.capacity = capacity
@@ -214,12 +280,28 @@ class BatchManager:
         self._pending: dict[str, tuple[Runtime, Document, str | dict]] = {}
         self._changed = threading.Condition()
         self._closing = False
+        self._webhook_timeout = webhook_timeout
+        self._webhook_stop = threading.Event()
+        self._webhook_slots = threading.BoundedSemaphore(capacity)
+        self._webhooks = ThreadPoolExecutor(max_workers=1, thread_name_prefix="batch-webhook")
         self._worker = threading.Thread(target=self._work, name="batch", daemon=True)
         self._worker.start()
 
-    def start(self, runtime: Runtime, document: Document, voice: str | dict, output: BatchFormat) -> dict:
+    def start(
+        self,
+        runtime: Runtime,
+        document: Document,
+        voice: str | dict,
+        output: BatchFormat,
+        *,
+        audio_format: AudioFormat = "wav",
+        webhook_url: str | None = None,
+        webhook_secret: str | None = None,
+    ) -> dict:
         if runtime is None:
             raise RuntimeError("runtime is not ready")
+        if not audio_format_available(audio_format):
+            raise ValueError(f"{audio_format} encoding is unavailable on this installation")
         if output == "wav" and document.format == "srt":
             end_times = [segment.end_ms for segment in document.segments if segment.end_ms is not None]
             if not end_times or len(end_times) != len(document.segments):
@@ -230,7 +312,12 @@ class BatchManager:
             active = sum(job.finished_at is None for job in self._jobs.values())
             if self._closing or active >= self.capacity:
                 raise BatchBusy("batch queue is full")
-            job = _Job(uuid4().hex, output, len(document.segments))
+            job = _Job(
+                uuid4().hex, output, len(document.segments), audio_format=audio_format,
+                webhook_url=webhook_url, webhook_secret=webhook_secret,
+            )
+            if webhook_url and not self._webhook_slots.acquire(blocking=False):
+                raise BatchBusy("batch webhook queue is full")
             self._jobs[job.id] = job
             self._pending[job.id] = (runtime, document, voice)
             self._changed.notify()
@@ -250,6 +337,9 @@ class BatchManager:
                 del self._pending[job_id]
                 job.state = "cancelled"
                 job.finished_at = time.monotonic()
+                if job.webhook_url:
+                    self._webhook_slots.release()
+                    job.webhook_url = job.webhook_secret = None
             return job.snapshot()
 
     def borrow_result(self, job_id: str):
@@ -263,7 +353,7 @@ class BatchManager:
             with self._changed:
                 job.readers -= 1
 
-        return self._folder(job.id) / f"result.{job.output}", release
+        return self._folder(job.id) / job.result_name, release
 
     def expire(self) -> None:
         cutoff = time.monotonic() - self.ttl
@@ -292,14 +382,19 @@ class BatchManager:
                 self._remove_folder(job_id)
 
     def close(self) -> None:
+        self._webhook_stop.set()
         with self._changed:
             self._closing = True
             for job in self._jobs.values():
                 if job.finished_at is None:
                     job.cancel.set()
+                    if job.state == "queued" and job.webhook_url:
+                        self._webhook_slots.release()
+                        job.webhook_url = job.webhook_secret = None
             self._pending.clear()
             self._changed.notify_all()
         self._worker.join()
+        self._webhooks.shutdown(wait=True, cancel_futures=True)
         for job_id in self._jobs:
             self._remove_folder(job_id)
 
@@ -352,6 +447,25 @@ class BatchManager:
                 job.finished_at = time.monotonic()
             if state != "ready":
                 self._remove_folder(job_id)
+            if url := job.webhook_url:
+                self._finish_webhook(job, url)
+
+    def _finish_webhook(self, job: _Job, url: str) -> None:
+        secret = job.webhook_secret
+        job.webhook_url = job.webhook_secret = None
+        if job.state == "cancelled" or self._webhook_stop.is_set():
+            self._webhook_slots.release()
+            return
+        body, headers = _webhook_message(job.snapshot(), secret)
+        delivery = self._webhooks.submit(
+            _deliver_webhook, job.id, url, body, headers, self._webhook_timeout, self._webhook_stop,
+        )
+        delivery.add_done_callback(self._webhook_done)
+
+    def _webhook_done(self, delivery: Future[None]) -> None:
+        self._webhook_slots.release()
+        if not delivery.cancelled() and delivery.exception() is not None:
+            log.error("Batch webhook delivery failed unexpectedly")
 
     def _parts(self, job: _Job, runtime: Runtime, document: Document, voice: str | dict):
         total = len(document.segments)
@@ -368,17 +482,18 @@ class BatchManager:
     def _render(self, job: _Job, runtime: Runtime, document: Document, voice: str | dict) -> None:
         folder = self._folder(job.id)
         folder.mkdir()
+        result = folder / job.result_name
         parts = self._parts(job, runtime, document, voice)
         with closing(parts):
             if job.output == "zip":
-                with zipfile.ZipFile(folder / "result.zip", "w") as archive:
-                    segment_wav = folder / "segment.wav"
+                segment_path = folder / f"segment.{job.audio_format}"
+                with zipfile.ZipFile(result, "w") as archive:
                     for number, (_, chunks) in enumerate(parts, 1):
-                        with _wav(segment_wav) as wav:
-                            _write_pcm(wav, chunks)
+                        with open_mono_pcm16_writer(segment_path, job.audio_format, SAMPLE_RATE) as write:
+                            _write_pcm(write, chunks)
                         _check_cancel(job.cancel)
-                        archive.write(segment_wav, f"{number:04d}.wav")
-                    segment_wav.unlink()
+                        archive.write(segment_path, f"{number:04d}.{job.audio_format}")
+                segment_path.unlink()
             elif document.format == "srt":
                 raw = folder / "timeline.pcm"
                 with raw.open("w+b") as pcm:
@@ -386,11 +501,11 @@ class BatchManager:
                     for segment, chunks in parts:
                         _place_cue(pcm, segment, chunks)
                     pcm.seek(0)
-                    with _wav(folder / "result.wav") as wav:
+                    with open_mono_pcm16_writer(result, job.audio_format, SAMPLE_RATE) as write:
                         while block := pcm.read(COPY_BYTES):
                             _check_cancel(job.cancel)
-                            wav.writeframesraw(block)
+                            write(block)
                 raw.unlink()
             else:
-                with _wav(folder / "result.wav") as wav:
-                    _write_pcm(wav, (block for _, chunks in parts for block in chunks))
+                with open_mono_pcm16_writer(result, job.audio_format, SAMPLE_RATE) as write:
+                    _write_pcm(write, (block for _, chunks in parts for block in chunks))

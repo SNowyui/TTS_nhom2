@@ -4,6 +4,7 @@ fastapi>=0.115
 uvicorn>=0.30
 python-multipart>=0.0.9
 requests>=2.31
+soundfile>=0.12.1
 
 # Japanese TTS on CPU. UniDic Lite ships its dictionary in the package.
 kokoro-onnx>=0.6.1,<0.7

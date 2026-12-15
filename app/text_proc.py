@@ -126,6 +126,14 @@ def _chunk_japanese_sentence(sentence: str, limit: int):
             last = next((i for i in range(end - 1, start, -1) if sentence[i].isalnum()), None)
             if last is not None and len(sentence) - last <= limit:
                 end = last
+                if word_ends is None:
+                    word_ends = _japanese_word_ends(sentence)
+
+                i = bisect_right(word_ends, last) - 1
+                if i >= 0:
+                    boundary = word_ends[i]
+                    if boundary > start and len(sentence) - boundary <= limit:
+                        end = boundary
         chunk = sentence[start:end].strip()
         if chunk:
             yield chunk

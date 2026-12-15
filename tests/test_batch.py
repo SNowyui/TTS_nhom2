@@ -1,10 +1,10 @@
-"""Regressions for releasing the shared CPU lock when a batch is cancelled."""
+"""Regressions for batch cancellation and background delivery."""
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -64,3 +64,24 @@ class BatchCancellationTests(unittest.TestCase):
         self.assertTrue(generator_closed.is_set())
         self.assertTrue(self.runtime._cpu_lock.acquire(timeout=0.2))
         self.runtime._cpu_lock.release()
+
+    def test_slow_webhook_does_not_block_the_batch_worker(self):
+        delivery_started = threading.Event()
+        finish_delivery = threading.Event()
+        self.runtime.tts.infer_stream.side_effect = lambda text, voice: iter([np.zeros(8, dtype=np.float32)])
+
+        def deliver(*args):
+            delivery_started.set()
+            finish_delivery.wait(4)
+
+        with patch("app.batch._deliver_webhook", side_effect=deliver):
+            try:
+                first = self.batches.start(
+                    self.runtime, self.document, "voice", "wav", webhook_url="http://localhost/callback",
+                )["id"]
+                self.assertTrue(delivery_started.wait(2))
+                self.wait_for_state(first, "ready")
+                second = self.batches.start(self.runtime, self.document, "voice", "wav")["id"]
+                self.wait_for_state(second, "ready")
+            finally:
+                finish_delivery.set()
