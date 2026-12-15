@@ -55,13 +55,15 @@ class UsageStore:
 
     def record(self, timestamp: float, client_id: str, endpoint: str,
                status_code: int, latency_ms: float, usage: Usage) -> None:
+        # Use the final response status, including failed or interrupted streams.
+        chars = usage.text_chars if 200 <= status_code < 300 else 0
         with self._lock, closing(self._connect()) as db, db:
             db.execute(
                 """INSERT INTO usage
                    (timestamp, client_id, endpoint, status_code, latency_ms, text_chars, voice, lang)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (timestamp, client_id, endpoint, status_code, latency_ms,
-                 usage.text_chars, usage.voice, usage.lang),
+                 chars, usage.voice, usage.lang),
             )
             now = time.time()
             if now >= self._next_cleanup:
@@ -79,8 +81,10 @@ class UsageStore:
             conditions.append("client_id = ?")
             params.append(client_id)
         with self._lock, closing(self._connect()) as db:
+            # Older databases can contain nonzero character counts on errors.
             calls, chars, errors = db.execute(
-                """SELECT COUNT(*), COALESCE(SUM(text_chars), 0),
+                """SELECT COUNT(*),
+                          COALESCE(SUM(CASE WHEN status_code BETWEEN 200 AND 299 THEN text_chars END), 0),
                           COUNT(CASE WHEN status_code >= 400 THEN 1 END)
                    FROM usage WHERE """ + " AND ".join(conditions), params,
             ).fetchone()
