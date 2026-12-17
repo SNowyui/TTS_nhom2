@@ -10,7 +10,7 @@ used automatically. A thin install (the default) downloads it once into
 %LOCALAPPDATA%\VieNeuTTS and runs offline from there.
 """
 from __future__ import annotations
-
+import math
 import argparse
 import os
 import subprocess
@@ -171,7 +171,31 @@ def main() -> None:
                            help="stop a background server")
     lifecycle.add_argument("--check-japanese", action="store_true",
                            help="verify Japanese runtime dependencies without downloading models")
+    p.add_argument(
+        "--default-rpm",
+        type=int,
+        default=None,
+        help="Default requests per minute for API clients",
+    )
+
+    p.add_argument(
+        "--webhook-timeout",
+        type=float,
+        default=None,
+        help="Batch webhook timeout in seconds",
+    )
     args = p.parse_args()
+    if args.default_rpm is not None:
+        if args.default_rpm < 1:
+            p.error("--default-rpm must be positive")
+
+        os.environ["VIENEU_DEFAULT_RPM"] = str(args.default_rpm)
+
+    if args.webhook_timeout is not None:
+        if not math.isfinite(args.webhook_timeout) or args.webhook_timeout <= 0:
+            p.error("--webhook-timeout must be positive and finite")
+
+        os.environ["VIENEU_WEBHOOK_TIMEOUT"] = str(args.webhook_timeout)
 
     if args.stop:
         stop_background(args.host, args.port)

@@ -17,10 +17,17 @@ Bản Tuần 1 để nhóm duyệt. Ví dụ dùng `http://127.0.0.1:8765`, đ�
 `GET /` trả giao diện HTML. Đặt tài nguyên giao diện trong `app/static/` và tham chiếu qua `/static/<đường-dẫn-tương-đối>`.
 
 Docker CPU: chạy `docker compose -f docker/docker-compose.yml up --build -d`.
-`VIENEU_API_KEY` là tùy chọn trong Compose; nếu bỏ trống thì API không xác thực,
-chỉ nên dùng trong mạng tin cậy. Model cache và dữ liệu giọng được lưu trong
-named volumes. Khi công khai dịch vụ, bắt buộc cấu hình khóa và dùng reverse
-proxy có TLS.
+
+Cấu hình `VIENEU_ADMIN_KEY` để bật chức năng quản trị API Key.
+Mỗi client sử dụng khóa riêng qua header `X-API-Key`.
+`VIENEU_DEFAULT_RPM` mặc định là 60 request/phút.
+
+Model cache được lưu trong named volume. Dữ liệu runtime,
+thư viện giọng, API Key và thống kê sử dụng được lưu trong
+thư mục dữ liệu được mount vào container.
+
+Khi triển khai dịch vụ ra ngoài mạng tin cậy, cần cấu hình
+xác thực và reverse proxy có TLS.
 
 ## Trạng thái
 

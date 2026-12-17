@@ -35,15 +35,78 @@ class APIKeyStore:
 
     def _load(self) -> None:
         with self._lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
             if not self.path.exists():
                 self._save()
                 return
+
             try:
-                rows = json.loads(self.path.read_text(encoding="utf-8"))
-                self._items = {r["key_hash"]: r for r in rows if isinstance(r, dict) and "key_hash" in r}
-            except Exception:
-                self._items = {}
+                rows = json.loads(
+                    self.path.read_text(encoding="utf-8")
+                )
+
+                if not isinstance(rows, list):
+                    raise ValueError("Invalid API key store")
+
+                items = {}
+                client_ids = set()
+
+                for row in rows:
+                    if not isinstance(row, dict):
+                        raise ValueError("Invalid API key record")
+
+                    key_hash = row["key_hash"]
+                    client_id = row["client_id"]
+                    rpm = row["rate_limit_rpm"]
+
+                    if (
+                        not isinstance(key_hash, str)
+                        or len(key_hash) != 64
+                        or any(
+                            c not in "0123456789abcdef"
+                            for c in key_hash
+                        )
+                    ):
+                        raise ValueError("Invalid API key hash")
+
+                    if (
+                        not isinstance(client_id, str)
+                        or not client_id.strip()
+                        or len(client_id) > 128
+                        or not client_id.isascii()
+                        or client_id == "legacy"
+                    ):
+                        raise ValueError("Invalid client ID")
+
+                    if (
+                        row["status"] not in ("active", "revoked")
+                        or type(rpm) is not int
+                        or rpm < 1
+                        or not isinstance(row["project"], str)
+                        or not isinstance(row["created_at"], str)
+                    ):
+                        raise ValueError("Invalid API key metadata")
+
+                    if (
+                        key_hash in items
+                        or client_id in client_ids
+                    ):
+                        raise ValueError("Duplicate API key record")
+
+                    items[key_hash] = row
+                    client_ids.add(client_id)
+
+                self._items = items
+
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                raise RuntimeError(
+                    "Cannot load API key store. "
+                    "Restore api_keys.json before restarting."
+                ) from exc
 
     def _save(self) -> None:
         with self._lock:

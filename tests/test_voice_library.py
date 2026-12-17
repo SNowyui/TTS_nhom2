@@ -222,7 +222,10 @@ class VoiceAPITests(unittest.IsolatedAsyncioTestCase):
               patch.object(server, "Runtime", return_value=self.runtime),
               patch.object(self.runtime, "load"), self.assertLogs("vieneu.app", level="WARNING")):
             server._load("cpu", None)
-        self.assertEqual(await request("GET", "/api/health"), (200, {"ok": True, "state": "ready"}))
+        self.assertEqual(
+            await request("GET", "/api/health"),
+            (200, {"ok": True, "state": "ready", "mode": "desktop"}),
+        )
         code, body = await request("GET", "/api/status")
         self.assertEqual(code, 200)
         self.assertIn("user_voices.json", body["voice_library_error"])

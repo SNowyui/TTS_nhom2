@@ -33,7 +33,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
-
+from .auth import APIKeyStore
+from .rate_limit import RateLimiter
 from .audio_formats import AUDIO_MEDIA_TYPES, open_mono_pcm16_writer
 from .audio_formats import AudioFormat as BatchAudioFormat
 from .backend import (
@@ -186,6 +187,18 @@ def _webhook_timeout() -> float:
 DATA = _user_data_dir()
 VOICES_FILE = DATA / "user_voices.json"
 
+DEFAULT_RPM = 60
+
+if MODE == "server":
+    DEFAULT_RPM = int(os.environ.get("VIENEU_DEFAULT_RPM", "60"))
+    if DEFAULT_RPM < 1:
+        raise ValueError("VIENEU_DEFAULT_RPM must be positive")
+
+KEY_STORE = (
+    APIKeyStore(DATA, API_KEY, DEFAULT_RPM)
+    if MODE == "server"
+    else None
+)
 
 def _japanese_status() -> dict:
     enabled = japanese_installed()
@@ -269,12 +282,15 @@ class ServerMiddleware:
         server_mode: bool,
         queue_limiter: CpuQueueLimiter,
         state: State,
+        key_store: APIKeyStore | None = None,
     ) -> None:
         self.app = app
         self.api_key = api_key.encode("utf-8")
         self.server_mode = server_mode
         self.queue_limiter = queue_limiter
         self.state = state
+        self.key_store = key_store
+        self.rate_limiter = RateLimiter()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not self.server_mode:
@@ -288,27 +304,82 @@ class ServerMiddleware:
         method = scope.get("method", "")
         headers = dict(scope.get("headers", []))
         preflight = method == "OPTIONS" and b"origin" in headers and b"access-control-request-method" in headers
-        if path == "/api/admin/usage" and not preflight:
-            if not ADMIN_KEY or not hmac.compare_digest(headers.get(b"x-admin-key", b""), ADMIN_KEY):
-                await JSONResponse({"detail": "Admin access denied"}, status_code=403)(scope, receive, send)
+        if path.startswith("/api/admin/") and not preflight:
+            if not ADMIN_KEY or not hmac.compare_digest(
+                headers.get(b"x-admin-key", b""), ADMIN_KEY
+            ):
+                await JSONResponse(
+                    {"detail": "Admin access denied"},
+                    status_code=403,
+                )(scope, receive, send)
                 return
+
         elif (
-            self.api_key
-            and path.startswith("/api/")
+            path.startswith("/api/")
             and path != "/api/health"
             and not preflight
         ):
             supplied = headers.get(b"x-api-key", b"")
-            if not hmac.compare_digest(supplied, self.api_key):
-                response = JSONResponse(
+
+            if self.key_store is not None:
+                if self.key_store.has_any_auth() or ADMIN_KEY:
+                    client = self.key_store.authenticate(
+                        supplied.decode("utf-8", errors="replace")
+                    )
+
+                    if client is None:
+                        await JSONResponse(
+                            {"detail": "Missing or invalid X-API-Key"},
+                            status_code=401,
+                            headers={"WWW-Authenticate": "ApiKey"},
+                        )(scope, receive, send)
+                        return
+
+                    scope.setdefault("state", {})["client_id"] = (
+                        client.client_id
+                    )
+
+                    decision = self.rate_limiter.check(
+                        client.client_id, client.rate_limit_rpm
+                    )
+
+                    rate_headers = self.rate_limiter.headers(decision)
+
+                    if not decision.allowed:
+                        await JSONResponse(
+                            {
+                                "detail": "Rate limit exceeded",
+                                "code": "rate_limit_exceeded",
+                            },
+                            status_code=429,
+                            headers=rate_headers,
+                        )(scope, receive, send)
+                        return
+
+                    original_send = send
+
+                    async def send_with_rate_headers(message):
+                        if message["type"] == "http.response.start":
+                            message = dict(message)
+                            message["headers"] = list(
+                                message.get("headers", [])
+                            ) + [
+                                (name.lower().encode(), value.encode())
+                                for name, value in rate_headers.items()
+                            ]
+                        await original_send(message)
+
+                    send = send_with_rate_headers
+
+            elif self.api_key and not hmac.compare_digest(
+                supplied, self.api_key
+            ):
+                await JSONResponse(
                     {"detail": "Missing or invalid X-API-Key"},
                     status_code=401,
                     headers={"WWW-Authenticate": "ApiKey"},
-                )
-                await response(scope, receive, send)
+                )(scope, receive, send)
                 return
-
-        # Authenticated client IDs take precedence over optional single-key labels.
         state = scope.setdefault("state", {})
         if "client_id" not in state:
             label = headers.get(b"x-client-id", b"").strip()
@@ -593,6 +664,7 @@ app.add_middleware(
     server_mode=MODE == "server",
     queue_limiter=CPU_QUEUE,
     state=STATE,
+    key_store=KEY_STORE,
 )
 if MODE == "server":
     usage_store = UsageStore(DATA / "usage.db")
@@ -603,7 +675,14 @@ app.add_middleware(
     allow_origins=CORS_ORIGINS,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Key", "X-Admin-Key", "X-Client-ID"],
-    expose_headers=["X-Sample-Rate", "X-Channels", "X-Sample-Format", "Retry-After"],
+    expose_headers=[
+    "X-Sample-Rate",
+    "X-Channels",
+    "X-Sample-Format",
+    "Retry-After",
+    "X-RateLimit-Remaining",
+    "X-RateLimit-Reset",
+],
 )
 
 VOICE_ERROR_STATUS = {
@@ -675,6 +754,42 @@ def _epoch(value: datetime | None) -> float | None:
         return None
     return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp()
 
+class CreateAPIKeyRequest(BaseModel):
+    client_id: str = Field(min_length=1, max_length=128)
+    project: str = "default"
+    rate_limit_rpm: int | None = Field(default=None, gt=0)
+
+
+if MODE == "server":
+    @app.post("/api/admin/keys", status_code=201)
+    def create_api_key(body: CreateAPIKeyRequest):
+        try:
+            raw_key, record = KEY_STORE.create_key(
+                client_id=body.client_id,
+                project=body.project,
+                rate_limit_rpm=body.rate_limit_rpm,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        return JSONResponse(
+            {"api_key": raw_key, **record},
+            status_code=201,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/admin/keys")
+    def list_api_keys():
+        return {"keys": KEY_STORE.list_keys()}
+
+    @app.post("/api/admin/keys/{client_id}/revoke")
+    def revoke_api_key(client_id: str):
+        record = KEY_STORE.revoke_key(client_id)
+
+        if record is None:
+            raise HTTPException(404, "Client not found")
+
+        return record
 
 if MODE == "server":
     @app.get("/api/admin/usage")
@@ -969,13 +1084,46 @@ def create_batch(
     _track_text(request, sum(len(s.text) for s in document.segments), voice, "ja" if japanese else "vi")
     if japanese:
         runtime = _japanese_runtime()
+
+    lease = None
+    backend = STATE.backend
+
+    if (
+        MODE == "server"
+        and backend is not None
+        and backend.device == "cpu"
+    ):
+        lease = CPU_QUEUE.try_acquire()
+
+        if lease is None:
+            raise HTTPException(
+                status_code=429,
+                detail="CPU request queue is full",
+                headers={"Retry-After": "1"},
+            )
+
     try:
-        return _batch_manager().start(
-            runtime, document, reference, output,
-            audio_format=audio_format, webhook_url=callback, webhook_secret=webhook_secret,
+        result = _batch_manager().start(
+            runtime,
+            document,
+            reference,
+            output,
+            audio_format=audio_format,
+            webhook_url=callback,
+            webhook_secret=webhook_secret,
+            release_cpu_slot=lease.release if lease is not None else None,
         )
+
+        # BatchManager now owns the CPU slot.
+        lease = None
+        return result
+
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+    finally:
+        if lease is not None:
+            lease.release()
 
 
 app.include_router(upload_router)
@@ -1087,4 +1235,8 @@ def delete_voice(voice_id: str):
 
 @app.get("/api/health")
 def health():
-    return {"ok": STATE.state == "ready", "state": STATE.state}
+    return {
+        "ok": STATE.state == "ready",
+        "state": STATE.state,
+        "mode": MODE,
+    }

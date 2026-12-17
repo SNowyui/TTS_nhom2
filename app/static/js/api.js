@@ -26,47 +26,78 @@ function buildHeaders(extra = {}) {
 }
 
 function notifyAuthRequired(message) {
-  window.dispatchEvent(new CustomEvent('vieneu:auth-required', { detail: { message } }));
+  window.dispatchEvent(
+    new CustomEvent('vieneu:auth-required', {
+      detail: { message }
+    })
+  );
 }
 
 function friendlyNetworkError(err) {
   if (err && err.name === 'AbortError') return err;
+
   const msg = String(err?.message || err || '');
-  if (!navigator.onLine || msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg.includes('Load failed')) {
-    return new Error('Mất kết nối mạng hoặc không thể liên lạc tới máy chủ VieNeu-TTS. Vui lòng kiểm tra kết nối và thử lại.');
+
+  if (
+    !navigator.onLine ||
+    msg.includes('Failed to fetch') ||
+    msg.includes('NetworkError') ||
+    msg.includes('Load failed')
+  ) {
+    return new Error(
+      'Mất kết nối mạng hoặc không thể liên lạc tới máy chủ VieNeu-TTS. Vui lòng kiểm tra kết nối và thử lại.'
+    );
   }
-  return err instanceof Error ? err : new Error(msg || 'Đã xảy ra lỗi không xác định.');
+
+  return err instanceof Error
+    ? err
+    : new Error(msg || 'Đã xảy ra lỗi không xác định.');
 }
 
 function formatDetailValue(detail, fallback) {
   if (!detail) return fallback;
   if (typeof detail === 'string') return detail;
+
   if (Array.isArray(detail)) {
     const parts = detail.map((item) => {
       if (typeof item === 'string') return item;
+
       if (item && typeof item === 'object') {
-        const loc = Array.isArray(item.loc) ? item.loc.slice(1).join('.') : '';
-        const msg = item.msg || item.message || JSON.stringify(item);
+        const loc = Array.isArray(item.loc)
+          ? item.loc.slice(1).join('.')
+          : '';
+
+        const msg =
+          item.msg || item.message || JSON.stringify(item);
+
         return loc ? `${loc}: ${msg}` : msg;
       }
+
       return String(item);
     });
+
     return parts.filter(Boolean).join('; ') || fallback;
   }
+
   if (typeof detail === 'object') {
     if (typeof detail.message === 'string') return detail.message;
     if (typeof detail.error === 'string') return detail.error;
+
     try {
       return JSON.stringify(detail);
     } catch {
       return fallback;
     }
   }
+
   return String(detail);
 }
 
+// --- COMMON API REQUEST ---
+
 async function apiFetch(url, options = {}) {
   let res;
+
   try {
     res = await fetch(url, {
       ...options,
@@ -76,37 +107,83 @@ async function apiFetch(url, options = {}) {
     throw friendlyNetworkError(err);
   }
 
+  // Missing, invalid or revoked API key
   if (res.status === 401) {
-    notifyAuthRequired('Thiếu hoặc sai mã X-API-Key.');
-    throw new Error('Máy chủ yêu cầu X-API-Key hợp lệ (401).');
+    notifyAuthRequired(
+      'API Key bị thiếu, không hợp lệ hoặc đã bị thu hồi.'
+    );
+
+    throw new Error(
+      'Vui lòng nhập API Key hợp lệ (401).'
+    );
   }
+
+  // Distinguish rate limiting from CPU queue overload
   if (res.status === 429) {
-    throw new Error('Hàng đợi xử lý CPU đang đầy, vui lòng đợi vài giây rồi thử lại (429).');
+    const data = await res.json().catch(() => ({}));
+    const retry = Number(res.headers.get('Retry-After'));
+
+    const wait = Number.isFinite(retry) && retry > 0
+      ? ` Vui lòng thử lại sau ${retry} giây.`
+      : ' Vui lòng thử lại sau.';
+
+    if (data?.code === 'rate_limit_exceeded') {
+      throw new Error(
+        'Bạn đã vượt giới hạn số lượt gọi API (429).' + wait
+      );
+    }
+
+    throw new Error(
+      'Hàng đợi xử lý của máy chủ đang đầy (429).' + wait
+    );
   }
+
   return res;
 }
 
 async function readErrorDetail(res, fallback) {
   const defaultMsg = fallback || `Lỗi máy chủ (${res.status})`;
   const rawText = await res.text().catch(() => '');
+
   if (!rawText) return defaultMsg;
 
   try {
     const parsed = JSON.parse(rawText);
+
     if (parsed && typeof parsed === 'object') {
-      if ('detail' in parsed) return formatDetailValue(parsed.detail, defaultMsg);
-      if ('error' in parsed) return formatDetailValue(parsed.error, defaultMsg);
-      if ('message' in parsed) return formatDetailValue(parsed.message, defaultMsg);
+      if ('detail' in parsed) {
+        return formatDetailValue(parsed.detail, defaultMsg);
+      }
+
+      if ('error' in parsed) {
+        return formatDetailValue(parsed.error, defaultMsg);
+      }
+
+      if ('message' in parsed) {
+        return formatDetailValue(parsed.message, defaultMsg);
+      }
     }
+
     return rawText;
   } catch {
     return rawText;
   }
 }
 
+// --- SERVER STATUS ---
+
 export async function fetchStatus(signal) {
   const res = await apiFetch('/api/status', { signal });
-  if (!res.ok) throw new Error(await readErrorDetail(res, 'Không lấy được trạng thái máy chủ'));
+
+  if (!res.ok) {
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Không lấy được trạng thái máy chủ'
+      )
+    );
+  }
+
   return res.json();
 }
 
@@ -116,99 +193,218 @@ export function sleep(ms, signal) {
       reject(new DOMException('Aborted', 'AbortError'));
       return;
     }
+
     const timer = setTimeout(() => {
       cleanup();
       resolve();
     }, ms);
+
     const onAbort = () => {
       clearTimeout(timer);
       cleanup();
       reject(new DOMException('Aborted', 'AbortError'));
     };
-    const cleanup = () => signal?.removeEventListener('abort', onAbort);
-    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const cleanup = () =>
+      signal?.removeEventListener('abort', onAbort);
+
+    signal?.addEventListener(
+      'abort',
+      onAbort,
+      { once: true }
+    );
   });
 }
 
-export async function retryAfterJapaneseLoad(send, voice, signal) {
+// --- JAPANESE MODEL ---
+
+export async function retryAfterJapaneseLoad(
+  send,
+  voice,
+  signal
+) {
   const response = await send();
-  if (!voice?.startsWith('ja:') || response.status !== 503) return response;
-  const retry = Number(response.headers.get('Retry-After'));
-  if (!Number.isFinite(retry) || retry <= 0) return response;
+
+  if (
+    !voice?.startsWith('ja:') ||
+    response.status !== 503
+  ) {
+    return response;
+  }
+
+  const retry = Number(
+    response.headers.get('Retry-After')
+  );
+
+  if (!Number.isFinite(retry) || retry <= 0) {
+    return response;
+  }
 
   while (true) {
     await sleep(retry * 1000, signal);
-    const { japanese, state, error } = await fetchStatus(signal);
-    if (state === 'error') throw new Error(error || 'Không nạp được mô hình.');
+
+    const { japanese, state, error } =
+      await fetchStatus(signal);
+
+    if (state === 'error') {
+      throw new Error(
+        error || 'Không nạp được mô hình.'
+      );
+    }
+
     if (japanese?.state === 'ready') {
-      if (state === 'loading') continue; // VieNeu is switching precision.
+      if (state === 'loading') continue;
       return send();
     }
+
     if (japanese?.state !== 'loading') {
-      throw new Error(japanese?.error || 'Không thể tải mô hình tiếng Nhật. Hãy thử lại.');
+      throw new Error(
+        japanese?.error ||
+        'Không thể tải mô hình tiếng Nhật. Hãy thử lại.'
+      );
     }
   }
 }
 
+// --- VOICE & SPEECH APIs ---
+
 export async function fetchVoices() {
   const res = await apiFetch('/api/voices');
-  if (!res.ok) throw new Error(await readErrorDetail(res, 'Không tải được danh sách giọng'));
+
+  if (!res.ok) {
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Không tải được danh sách giọng'
+      )
+    );
+  }
+
   const data = await res.json();
   return data.voices || [];
 }
 
-export async function requestSpeech({ text, voice, stream, signal }) {
+export async function requestSpeech({
+  text,
+  voice,
+  stream,
+  signal
+}) {
   const send = () => apiFetch('/api/speech', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice, stream }),
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      text,
+      voice,
+      stream
+    }),
     signal,
   });
-  const res = await retryAfterJapaneseLoad(send, voice, signal);
+
+  const res = await retryAfterJapaneseLoad(
+    send,
+    voice,
+    signal
+  );
+
   if (!res.ok) {
-    throw new Error(await readErrorDetail(res, `Tổng hợp giọng thất bại (${res.status})`));
+    throw new Error(
+      await readErrorDetail(
+        res,
+        `Tổng hợp giọng thất bại (${res.status})`
+      )
+    );
   }
+
   return res;
 }
 
 export async function cloneVoice(arg1, arg2) {
-  const isObj = arg1 && typeof arg1 === 'object' && !('name' in arg1 && arg2 instanceof File);
+  const isObj =
+    arg1 &&
+    typeof arg1 === 'object' &&
+    !('name' in arg1 && arg2 instanceof File);
+
   const name = isObj ? arg1.name : arg1;
   const file = isObj ? arg1.file : arg2;
 
   const form = new FormData();
   form.append('name', name);
+
   if (file) form.append('audio', file);
 
-  const res = await apiFetch('/api/voices', { method: 'POST', body: form });
+  const res = await apiFetch('/api/voices', {
+    method: 'POST',
+    body: form
+  });
+
   if (!res.ok) {
-    throw new Error(await readErrorDetail(res, `Nhân bản giọng thất bại (${res.status})`));
+    throw new Error(
+      await readErrorDetail(
+        res,
+        `Nhân bản giọng thất bại (${res.status})`
+      )
+    );
   }
+
   return res.json();
 }
 
 export async function renameVoice(voiceId, name) {
-  const res = await apiFetch(`/api/voices/${encodeURIComponent(voiceId)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name }),
-  });
-  if (!res.ok) throw new Error(await readErrorDetail(res, 'Đổi tên giọng thất bại'));
+  const res = await apiFetch(
+    `/api/voices/${encodeURIComponent(voiceId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ name }),
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Đổi tên giọng thất bại'
+      )
+    );
+  }
+
   return res.json();
 }
 
 export async function deleteVoice(voiceId) {
-  const res = await apiFetch(`/api/voices/${encodeURIComponent(voiceId)}`, {
-    method: 'DELETE',
-  });
-  if (!res.ok) throw new Error(await readErrorDetail(res, 'Xóa giọng thất bại'));
+  const res = await apiFetch(
+    `/api/voices/${encodeURIComponent(voiceId)}`,
+    {
+      method: 'DELETE'
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Xóa giọng thất bại'
+      )
+    );
+  }
+
   return res.json();
 }
 
 // --- BATCH / DOC / SRT APIs ---
 
-export async function previewBatch({ file, text, signal }) {
+export async function previewBatch({
+  file,
+  text,
+  signal
+}) {
   const form = new FormData();
+
   if (file) form.append('file', file);
   else form.append('text', text || '');
 
@@ -217,53 +413,107 @@ export async function previewBatch({ file, text, signal }) {
     body: form,
     signal,
   });
+
   if (!res.ok) {
-    throw new Error(await readErrorDetail(res, 'Không thể phân tích nội dung tài liệu'));
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Không thể phân tích nội dung tài liệu'
+      )
+    );
   }
+
   return res.json();
 }
 
-export async function startBatch({ file, text, voice, output }) {
+export async function startBatch({
+  file,
+  text,
+  voice,
+  output
+}) {
   const form = new FormData();
+
   if (file) form.append('file', file);
   else form.append('text', text || '');
+
   if (voice) form.append('voice', voice);
+
   form.append('output', output || 'wav');
 
   const send = () => apiFetch('/api/batch', {
     method: 'POST',
     body: form,
   });
-  const res = await retryAfterJapaneseLoad(send, voice);
+
+  const res = await retryAfterJapaneseLoad(
+    send,
+    voice
+  );
+
   if (!res.ok) {
-    throw new Error(await readErrorDetail(res, 'Không thể bắt đầu tác vụ đọc tài liệu'));
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Không thể bắt đầu tác vụ đọc tài liệu'
+      )
+    );
   }
+
   return res.json();
 }
 
 export async function fetchBatchStatus(jobId) {
-  const res = await apiFetch(`/api/batch/${encodeURIComponent(jobId)}`);
+  const res = await apiFetch(
+    `/api/batch/${encodeURIComponent(jobId)}`
+  );
+
   if (!res.ok) {
-    throw new Error(await readErrorDetail(res, 'Không kiểm tra được tiến độ tác vụ'));
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Không kiểm tra được tiến độ tác vụ'
+      )
+    );
   }
+
   return res.json();
 }
 
 export async function cancelBatch(jobId) {
-  const res = await apiFetch(`/api/batch/${encodeURIComponent(jobId)}`, {
-    method: 'DELETE',
-  });
+  const res = await apiFetch(
+    `/api/batch/${encodeURIComponent(jobId)}`,
+    {
+      method: 'DELETE'
+    }
+  );
+
   if (!res.ok) {
-    throw new Error(await readErrorDetail(res, 'Không thể hủy tác vụ'));
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Không thể hủy tác vụ'
+      )
+    );
   }
+
   return res.json();
 }
 
 export async function fetchBatchResultBlob(jobId) {
-  const res = await apiFetch(`/api/batch/${encodeURIComponent(jobId)}/result`);
+  const res = await apiFetch(
+    `/api/batch/${encodeURIComponent(jobId)}/result`
+  );
+
   if (!res.ok) {
-    throw new Error(await readErrorDetail(res, 'Không tải được tệp kết quả'));
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Không tải được tệp kết quả'
+      )
+    );
   }
+
   return res.blob();
 }
 
@@ -271,22 +521,148 @@ export async function fetchBatchResultBlob(jobId) {
 
 export async function fetchServerSettings() {
   const res = await apiFetch('/api/settings');
-  if (!res.ok) throw new Error(await readErrorDetail(res, 'Không tải được cấu hình máy chủ'));
+
+  if (!res.ok) {
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Không tải được cấu hình máy chủ'
+      )
+    );
+  }
+
   return res.json();
 }
 
 export async function updateServerSettings(payload) {
   const res = await apiFetch('/api/settings', {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json'
+    },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error(await readErrorDetail(res, 'Lưu cấu hình thất bại'));
+
+  if (!res.ok) {
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Lưu cấu hình thất bại'
+      )
+    );
+  }
+
   return res.json();
 }
 
 export async function shutdownDesktopApp() {
-  const res = await apiFetch('/api/shutdown', { method: 'POST' });
-  if (!res.ok) throw new Error(await readErrorDetail(res, 'Không thể tắt ứng dụng'));
+  const res = await apiFetch('/api/shutdown', {
+    method: 'POST'
+  });
+
+  if (!res.ok) {
+    throw new Error(
+      await readErrorDetail(
+        res,
+        'Không thể tắt ứng dụng'
+      )
+    );
+  }
+
   return res.json();
+}
+
+// --- SERVER ADMIN APIs ---
+
+// Admin key is not stored in localStorage.
+async function adminFetch(
+  url,
+  adminKey,
+  options = {}
+) {
+  const key = (adminKey || '').trim();
+
+  if (!key) {
+    throw new Error('Vui lòng nhập Admin Key.');
+  }
+
+  let res;
+
+  try {
+    res = await fetch(url, {
+      ...options,
+      cache: 'no-store',
+      headers: {
+        ...(options.headers || {}),
+        'X-Admin-Key': key,
+      },
+    });
+  } catch (err) {
+    throw friendlyNetworkError(err);
+  }
+
+  if (res.status === 403) {
+    throw new Error(
+      'Admin Key không hợp lệ hoặc quyền quản trị chưa được cấu hình (403).'
+    );
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      await readErrorDetail(
+        res,
+        `Yêu cầu quản trị thất bại (${res.status})`
+      )
+    );
+  }
+
+  return res.json();
+}
+
+// List API keys
+export async function fetchAdminKeys(adminKey) {
+  return adminFetch(
+    '/api/admin/keys',
+    adminKey
+  );
+}
+
+// Create API key
+export async function createAdminKey(
+  adminKey,
+  payload
+) {
+  return adminFetch(
+    '/api/admin/keys',
+    adminKey,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+// Revoke API key
+export async function revokeAdminKey(
+  adminKey,
+  clientId
+) {
+  return adminFetch(
+    `/api/admin/keys/${encodeURIComponent(clientId)}/revoke`,
+    adminKey,
+    {
+      method: 'POST'
+    }
+  );
+}
+
+// Fetch usage statistics
+export async function fetchAdminUsage(adminKey) {
+  return adminFetch(
+    '/api/admin/usage',
+    adminKey
+  );
 }

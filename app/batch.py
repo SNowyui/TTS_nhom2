@@ -1,6 +1,6 @@
 """Document parsing, background synthesis and temporary batch results."""
 from __future__ import annotations
-
+from collections.abc import Callable
 import hmac
 import io
 import json
@@ -277,6 +277,7 @@ class BatchManager:
         self.capacity = capacity
         self.ttl = ttl
         self._jobs: dict[str, _Job] = {}
+        self._cpu_releases: dict[str, Callable[[], None]] = {}
         self._pending: dict[str, tuple[Runtime, Document, str | dict]] = {}
         self._changed = threading.Condition()
         self._closing = False
@@ -297,6 +298,7 @@ class BatchManager:
         audio_format: AudioFormat = "wav",
         webhook_url: str | None = None,
         webhook_secret: str | None = None,
+        release_cpu_slot: Callable[[], None] | None = None,
     ) -> dict:
         if runtime is None:
             raise RuntimeError("runtime is not ready")
@@ -319,10 +321,15 @@ class BatchManager:
             if webhook_url and not self._webhook_slots.acquire(blocking=False):
                 raise BatchBusy("batch webhook queue is full")
             self._jobs[job.id] = job
+            if release_cpu_slot is not None:
+                self._cpu_releases[job.id] = release_cpu_slot
             self._pending[job.id] = (runtime, document, voice)
             self._changed.notify()
             return job.snapshot()
-
+    def _release_cpu_slot(self, job_id: str) -> None:
+        release = self._cpu_releases.pop(job_id, None)
+        if release is not None:
+            release()
     def status(self, job_id: str) -> dict:
         with self._changed:
             return self._get(job_id).snapshot()
@@ -337,6 +344,7 @@ class BatchManager:
                 del self._pending[job_id]
                 job.state = "cancelled"
                 job.finished_at = time.monotonic()
+                self._release_cpu_slot(job_id)
                 if job.webhook_url:
                     self._webhook_slots.release()
                     job.webhook_url = job.webhook_secret = None
@@ -388,6 +396,8 @@ class BatchManager:
             for job in self._jobs.values():
                 if job.finished_at is None:
                     job.cancel.set()
+                    if job.state == "queued":
+                        self._release_cpu_slot(job.id)
                     if job.state == "queued" and job.webhook_url:
                         self._webhook_slots.release()
                         job.webhook_url = job.webhook_secret = None
@@ -445,6 +455,7 @@ class BatchManager:
                     state, error = "cancelled", None
                 job.state, job.error = state, error
                 job.finished_at = time.monotonic()
+                self._release_cpu_slot(job_id)
             if state != "ready":
                 self._remove_folder(job_id)
             if url := job.webhook_url:

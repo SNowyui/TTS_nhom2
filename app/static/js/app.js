@@ -6,6 +6,7 @@ import {
   requestSpeech,
   setApiKey,
 } from './api.js';
+import { initAdminPanel } from './admin.js';
 import { streamSpeech, stopPlayback as stopAudioPlayback } from './audio.js';
 import { initBatch } from './batch.js';
 import { cleanWavName, defaultWavName } from './filename.js';
@@ -99,8 +100,15 @@ function openApiKeyModal(errorMsg = '') {
   setTimeout(() => apiKeyInput.focus(), 50);
 }
 
+const adminPanel = initAdminPanel(apiKeyModal);
+
 window.addEventListener('vieneu:auth-required', (e) => {
-  openApiKeyModal(e.detail?.message || 'Vui lòng nhập API Key để tiếp tục.');
+  if (adminPanel.isActive()) return;
+
+  openApiKeyModal(
+    e.detail?.message ||
+    'Vui lòng nhập API Key để tiếp tục.'
+  );
 });
 
 apiKeyCancelBtn?.addEventListener('click', () => {
