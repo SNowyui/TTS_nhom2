@@ -68,3 +68,6 @@ jobs:
 
       - name: Run WAV filename tests
         run: node tests/test_wav_name.mjs
+
+      - name: Run Batch retry tests
+        run: node tests/test_batch_retry.mjs

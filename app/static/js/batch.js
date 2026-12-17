@@ -1,6 +1,11 @@
-import { getApiKey, retryAfterJapaneseLoad, sleep } from './api.js';
+import {
+  getApiKey,
+  getRetryAfterMs,
+  retryAfterJapaneseLoad,
+  sleep,
+} from './api.js';
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const CREATE_TIMEOUT_MS = 30_000;
 const COMPLETE_HIDE_MS = 1500;
 
@@ -28,12 +33,20 @@ function splitLocalText(rawText) {
 async function extractErrorMessage(res) {
   const raw = await res.text().catch(() => '');
   if (!raw) return `Lỗi máy chủ (${res.status})`;
+
   try {
     const parsed = JSON.parse(raw);
-    if (typeof parsed?.detail === 'string') return parsed.detail;
-    if (Array.isArray(parsed?.detail)) {
-      return parsed.detail.map((item) => item?.msg || JSON.stringify(item)).join('; ');
+
+    if (typeof parsed?.detail === 'string') {
+      return parsed.detail;
     }
+
+    if (Array.isArray(parsed?.detail)) {
+      return parsed.detail
+        .map((item) => item?.msg || JSON.stringify(item))
+        .join('; ');
+    }
+
     return parsed?.message || raw;
   } catch {
     return raw;
@@ -43,23 +56,42 @@ async function extractErrorMessage(res) {
 async function ensureAuthorized(res) {
   if (res.status === 401) {
     const msg = await extractErrorMessage(res);
+
     window.dispatchEvent(
       new CustomEvent('vieneu:auth-required', {
-        detail: { message: msg || 'API Key không hợp lệ hoặc bị thiếu (401).' },
+        detail: {
+          message:
+            msg || 'API Key không hợp lệ hoặc bị thiếu (401).',
+        },
       })
     );
+
     throw new Error(msg || 'Yêu cầu xác thực API Key (401).');
   }
+
   return res;
 }
 
-async function fetchWithTimeout(url, options, timeoutMs, parentSignal) {
-  if (parentSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+async function fetchWithTimeout(
+  url,
+  options,
+  timeoutMs,
+  parentSignal
+) {
+  if (parentSignal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
   const controller = new AbortController();
   let timedOut = false;
 
   const onParentAbort = () => controller.abort();
-  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+  parentSignal?.addEventListener(
+    'abort',
+    onParentAbort,
+    { once: true }
+  );
 
   const timer = setTimeout(() => {
     timedOut = true;
@@ -67,20 +99,68 @@ async function fetchWithTimeout(url, options, timeoutMs, parentSignal) {
   }, timeoutMs);
 
   try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
+    const res = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+
     return await ensureAuthorized(res);
   } catch (err) {
     if (timedOut) {
-      throw new Error('Máy chủ phản hồi quá lâu khi tạo tác vụ batch.');
+      throw new Error(
+        'Máy chủ phản hồi quá lâu khi tạo tác vụ batch.'
+      );
     }
+
     throw err;
   } finally {
     clearTimeout(timer);
-    parentSignal?.removeEventListener('abort', onParentAbort);
+    parentSignal?.removeEventListener(
+      'abort',
+      onParentAbort
+    );
   }
 }
 
-export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
+// Retry GET requests without losing the current job ID.
+export async function fetchBatchGetWithRetry(
+  url,
+  options,
+  timeoutMs,
+  signal,
+  onWait = () => {}
+) {
+  while (true) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const res = await fetchWithTimeout(
+      url,
+      options,
+      timeoutMs,
+      signal
+    );
+
+    if (res.status !== 429) {
+      return res;
+    }
+
+    const waitMs = getRetryAfterMs(res);
+
+    await res.text().catch(() => '');
+
+    onWait(waitMs);
+
+    await sleep(waitMs, signal);
+  }
+}
+
+export function initBatch({
+  getVoices,
+  getSelectedVoice,
+  isModelReady,
+}) {
   const dropzone = document.getElementById('batchDropzone');
   const fileInput = document.getElementById('batchFile');
   const fileLabel = document.getElementById('batchFileLabel');
@@ -115,6 +195,7 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
       URL.revokeObjectURL(activeDownloadUrl);
       activeDownloadUrl = null;
     }
+
     if (downloadLink) {
       downloadLink.hidden = true;
       downloadLink.removeAttribute('href');
@@ -130,6 +211,7 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
 
   function setStatus(msg, variant = 'normal') {
     if (!statusEl) return;
+
     statusEl.textContent = msg;
 
     if (variant === 'success') {
@@ -171,71 +253,136 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
   }
 
   function setProgress(pct, label = '', show = null) {
-    const safePct = Math.max(0, Math.min(100, Math.round(pct)));
-    const visible = show !== null ? Boolean(show) : (running || safePct > 0);
+    const safePct = Math.max(
+      0,
+      Math.min(100, Math.round(pct))
+    );
+
+    const visible =
+      show !== null
+        ? Boolean(show)
+        : (running || safePct > 0);
+
     progressWrap?.classList.toggle('visible', visible);
-    if (progressPct) progressPct.textContent = `${safePct}%`;
-    if (progressFill) progressFill.style.width = `${safePct}%`;
-    if (label && progressLabel) progressLabel.textContent = label;
+
+    if (progressPct) {
+      progressPct.textContent = `${safePct}%`;
+    }
+
+    if (progressFill) {
+      progressFill.style.width = `${safePct}%`;
+    }
+
+    if (label && progressLabel) {
+      progressLabel.textContent = label;
+    }
   }
 
   function renderSegments(nextSegments) {
-    segments = Array.isArray(nextSegments) ? nextSegments : [];
-    if (summaryEl) summaryEl.textContent = `${segments.length} đoạn`;
+    segments = Array.isArray(nextSegments)
+      ? nextSegments
+      : [];
+
+    if (summaryEl) {
+      summaryEl.textContent = `${segments.length} đoạn`;
+    }
+
     if (!listEl) return;
+
     listEl.innerHTML = '';
+
     if (!segments.length) return;
 
     for (const seg of segments) {
       const li = document.createElement('li');
+
       li.textContent =
         typeof seg === 'string'
           ? seg
-          : (seg?.text || seg?.content || seg?.line || JSON.stringify(seg));
+          : (
+              seg?.text ||
+              seg?.content ||
+              seg?.line ||
+              JSON.stringify(seg)
+            );
+
       listEl.appendChild(li);
     }
+
     syncActionButtons();
   }
 
   function syncActionButtons() {
     const ready = Boolean(isModelReady?.());
-    const hasContent =
-      Boolean(selectedFile) || Boolean(inputEl?.value.trim()) || segments.length > 0;
-    const hasVoice = Boolean(voiceSelect?.value || getSelectedVoice?.());
 
-    if (wavBtn) wavBtn.disabled = !ready || !hasContent || !hasVoice || running;
-    if (zipBtn) zipBtn.disabled = !ready || !hasContent || !hasVoice || running;
+    const hasContent =
+      Boolean(selectedFile) ||
+      Boolean(inputEl?.value.trim()) ||
+      segments.length > 0;
+
+    const hasVoice = Boolean(
+      voiceSelect?.value || getSelectedVoice?.()
+    );
+
+    if (wavBtn) {
+      wavBtn.disabled =
+        !ready || !hasContent || !hasVoice || running;
+    }
+
+    if (zipBtn) {
+      zipBtn.disabled =
+        !ready || !hasContent || !hasVoice || running;
+    }
+
     if (cancelBtn) cancelBtn.disabled = !running;
     if (clearBtn) clearBtn.disabled = running;
   }
 
-  function populateVoices(voices, preferredId = '', previousDefault) {
+  function populateVoices(
+    voices,
+    preferredId = '',
+    previousDefault
+  ) {
     if (!voiceSelect) return;
-    const prev = voiceSelect.value === previousDefault ? '' : voiceSelect.value;
+
+    const prev =
+      voiceSelect.value === previousDefault
+        ? ''
+        : voiceSelect.value;
+
     voiceSelect.innerHTML = '';
 
     if (!voices?.length) {
       const opt = document.createElement('option');
+
       opt.textContent = 'Không có giọng khả dụng';
+
       voiceSelect.appendChild(opt);
       voiceSelect.disabled = true;
+
       syncActionButtons();
       return;
     }
 
     for (const v of voices) {
       const opt = document.createElement('option');
+
       opt.value = v.id;
       opt.textContent = v.name || v.label || v.id;
+
       voiceSelect.appendChild(opt);
     }
 
     const fallback = getVoices?.()?.[0]?.id || '';
+
     const target = [prev, preferredId, fallback].find(
       (id) => id && voices.some((v) => v.id === id)
     );
+
     if (target) voiceSelect.value = target;
+
     voiceSelect.disabled = false;
+
     syncActionButtons();
   }
 
@@ -245,18 +392,33 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
     if (selectedFile) {
       try {
         const form = new FormData();
+
         form.append('file', selectedFile);
+
         const rawRes = await fetch('/api/batch/preview', {
           method: 'POST',
           headers: authHeaders(),
           body: form,
         });
+
         const res = await ensureAuthorized(rawRes);
+
         if (res.ok) {
           const data = await res.json();
-          const list = data.segments || data.chunks || data.items || data.lines || [];
+
+          const list =
+            data.segments ||
+            data.chunks ||
+            data.items ||
+            data.lines ||
+            [];
+
           renderSegments(list);
-          setStatus(`Đã tách ${segments.length} đoạn từ tệp "${selectedFile.name}".`);
+
+          setStatus(
+            `Đã tách ${segments.length} đoạn từ tệp "${selectedFile.name}".`
+          );
+
           return;
         }
       } catch (err) {
@@ -265,36 +427,64 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
 
       if (/\.(txt|srt)$/i.test(selectedFile.name)) {
         const raw = await selectedFile.text();
-        if (inputEl && !text.trim()) inputEl.value = raw;
+
+        if (inputEl && !text.trim()) {
+          inputEl.value = raw;
+        }
+
         renderSegments(splitLocalText(raw));
-        setStatus(`Đã xem trước ${segments.length} đoạn từ "${selectedFile.name}".`);
+
+        setStatus(
+          `Đã xem trước ${segments.length} đoạn từ "${selectedFile.name}".`
+        );
       } else {
         renderSegments([]);
-        setStatus(`Đã chọn tệp "${selectedFile.name}". Nhấn Tạo & Tải để xử lý.`);
+
+        setStatus(
+          `Đã chọn tệp "${selectedFile.name}". Nhấn Tạo & Tải để xử lý.`
+        );
       }
+
       return;
     }
 
     if (!text.trim()) {
       renderSegments([]);
-      setStatus('Nhập văn bản hoặc chọn tệp để xem trước các đoạn.');
+
+      setStatus(
+        'Nhập văn bản hoặc chọn tệp để xem trước các đoạn.'
+      );
+
       return;
     }
 
     try {
       const form = new FormData();
+
       form.append('text', text);
+
       const rawRes = await fetch('/api/batch/preview', {
         method: 'POST',
         headers: authHeaders(),
         body: form,
       });
+
       const res = await ensureAuthorized(rawRes);
+
       if (res.ok) {
         const data = await res.json();
-        const list = data.segments || data.chunks || data.items || data.lines || [];
+
+        const list =
+          data.segments ||
+          data.chunks ||
+          data.items ||
+          data.lines ||
+          [];
+
         renderSegments(list);
+
         setStatus(`Đã tách ${segments.length} đoạn.`);
+
         return;
       }
     } catch (err) {
@@ -302,38 +492,56 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
     }
 
     renderSegments(splitLocalText(text));
+
     setStatus(`Đã tách ${segments.length} đoạn.`);
   }
 
   function schedulePreview() {
     clearTimeout(previewTimer);
+
     previewTimer = setTimeout(requestPreview, 250);
   }
 
   function handleSelectedFile(file) {
     if (!file) return;
+
     if (file.size > MAX_FILE_BYTES) {
       setStatus('Tệp vượt quá giới hạn 10 MB.', 'error');
+
       if (fileInput) fileInput.value = '';
+
       return;
     }
+
     if (!/\.(txt|srt|docx)$/i.test(file.name)) {
-      setStatus('Chỉ hỗ trợ tệp .txt, .srt hoặc .docx.', 'error');
+      setStatus(
+        'Chỉ hỗ trợ tệp .txt, .srt hoặc .docx.',
+        'error'
+      );
+
       if (fileInput) fileInput.value = '';
+
       return;
     }
 
     clearHideProgressTimer();
     revokeActiveDownloadUrl();
+
     selectedFile = file;
-    if (fileLabel) fileLabel.textContent = `Đã chọn: ${file.name}`;
+
+    if (fileLabel) {
+      fileLabel.textContent = `Đã chọn: ${file.name}`;
+    }
+
     setProgress(0, 'Đang chuẩn bị…', false);
+
     syncActionButtons();
     requestPreview();
   }
 
   dropzone?.addEventListener('click', (e) => {
     if (running) return;
+
     if (e.target !== fileInput) {
       fileInput?.click();
     }
@@ -341,6 +549,7 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
 
   dropzone?.addEventListener('keydown', (e) => {
     if (running) return;
+
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       fileInput?.click();
@@ -349,12 +558,16 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
 
   fileInput?.addEventListener('change', () => {
     const file = fileInput.files?.[0];
+
     if (file) handleSelectedFile(file);
   });
 
   dropzone?.addEventListener('dragover', (e) => {
     e.preventDefault();
-    if (!running) dropzone.classList.add('dragover');
+
+    if (!running) {
+      dropzone.classList.add('dragover');
+    }
   });
 
   dropzone?.addEventListener('dragleave', () => {
@@ -363,117 +576,211 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
 
   dropzone?.addEventListener('drop', (e) => {
     e.preventDefault();
+
     dropzone.classList.remove('dragover');
+
     if (running) return;
+
     const file = e.dataTransfer?.files?.[0];
+
     if (file && fileInput) {
       const dt = new DataTransfer();
+
       dt.items.add(file);
+
       fileInput.files = dt.files;
     }
+
     if (file) handleSelectedFile(file);
   });
 
   inputEl?.addEventListener('input', () => {
     if (selectedFile) {
       selectedFile = null;
+
       if (fileInput) fileInput.value = '';
+
       if (fileLabel) {
-        fileLabel.textContent = 'Kéo thả tệp .txt, .srt, .docx vào đây hoặc bấm để chọn';
+        fileLabel.textContent =
+          'Kéo thả tệp .txt, .srt, .docx vào đây hoặc bấm để chọn';
       }
     }
+
     syncActionButtons();
     schedulePreview();
   });
 
   clearBtn?.addEventListener('click', () => {
     if (running) return;
+
     clearHideProgressTimer();
     revokeActiveDownloadUrl();
+
     selectedFile = null;
+
     if (fileInput) fileInput.value = '';
     if (inputEl) inputEl.value = '';
+
     if (fileLabel) {
-      fileLabel.textContent = 'Kéo thả tệp .txt, .srt, .docx vào đây hoặc bấm để chọn';
+      fileLabel.textContent =
+        'Kéo thả tệp .txt, .srt, .docx vào đây hoặc bấm để chọn';
     }
+
     setProgress(0, 'Đang chuẩn bị…', false);
+
     renderSegments([]);
-    setStatus('Nhập văn bản hoặc chọn tệp để xem trước các đoạn.');
+
+    setStatus(
+      'Nhập văn bản hoặc chọn tệp để xem trước các đoạn.'
+    );
+
     syncActionButtons();
   });
 
+  // Display the temporary rate-limit wait without
+  // clearing the current batch job.
+  function showBatchRateLimit(waitMs) {
+    setStatus(
+      `Đang tạm chờ giới hạn API. ` +
+      `Sẽ tiếp tục sau ${Math.ceil(waitMs / 1000)} giây.`
+    );
+  }
+
   async function pollJobUntilDone(jobId, signal) {
     while (true) {
-      const res = await fetchWithTimeout(
+      const res = await fetchBatchGetWithRetry(
         `/api/batch/${encodeURIComponent(jobId)}`,
         {
           method: 'GET',
           headers: authHeaders(),
         },
         15_000,
-        signal
+        signal,
+        showBatchRateLimit
       );
+
       if (!res.ok) {
         throw new Error(await extractErrorMessage(res));
       }
 
       const info = await res.json();
-      const state = String(info?.status || info?.state || '').toLowerCase();
-      const done = Number(info?.done ?? info?.completed ?? info?.processed ?? 0);
-      const total = Number(info?.total ?? info?.count ?? segments.length ?? 0);
+
+      const state = String(
+        info?.status || info?.state || ''
+      ).toLowerCase();
+
+      const done = Number(
+        info?.done ??
+        info?.completed ??
+        info?.processed ??
+        0
+      );
+
+      const total = Number(
+        info?.total ??
+        info?.count ??
+        segments.length ??
+        0
+      );
 
       let pct = Number(info?.progress);
+
       if (!Number.isFinite(pct)) {
-        pct = total > 0 ? Math.min(95, Math.round((done / total) * 95)) : 35;
+        pct =
+          total > 0
+            ? Math.min(95, Math.round((done / total) * 95))
+            : 35;
       }
 
       const label =
         total > 0
           ? `Đang tổng hợp (${Math.min(done, total)}/${total} đoạn)…`
           : 'Đang tổng hợp tài liệu…';
+
       setProgress(pct, label, true);
 
-      if (['completed', 'done', 'finished', 'ready', 'succeeded'].includes(state)) {
+      if (
+        [
+          'completed',
+          'done',
+          'finished',
+          'ready',
+          'succeeded',
+        ].includes(state)
+      ) {
         return info;
       }
-      if (['failed', 'error', 'cancelled', 'canceled'].includes(state)) {
-        throw new Error(info?.error || info?.detail || `Tác vụ kết thúc với trạng thái: ${state}`);
+
+      if (
+        [
+          'failed',
+          'error',
+          'cancelled',
+          'canceled',
+        ].includes(state)
+      ) {
+        throw new Error(
+          info?.error ||
+          info?.detail ||
+          `Tác vụ kết thúc với trạng thái: ${state}`
+        );
       }
 
-      await sleep(600, signal);
+      // Reduce the normal polling frequency.
+      await sleep(3000, signal);
     }
   }
 
   async function runBatch(outputMode = 'wav') {
     if (running || !isModelReady?.()) return;
-    const voice = voiceSelect?.value || getSelectedVoice?.() || '';
+
+    const voice =
+      voiceSelect?.value ||
+      getSelectedVoice?.() ||
+      '';
+
     const text = inputEl?.value.trim() || '';
-    if (!selectedFile && !text && !segments.length) return;
+
+    if (!selectedFile && !text && !segments.length) {
+      return;
+    }
 
     clearHideProgressTimer();
     revokeActiveDownloadUrl();
+
     running = true;
     activeJobId = null;
     abortController = new AbortController();
+
     syncActionButtons();
 
     setProgress(
       10,
-      outputMode === 'zip' ? 'Đang khởi tạo tác vụ ZIP…' : 'Đang khởi tạo tác vụ WAV ghép…',
+      outputMode === 'zip'
+        ? 'Đang khởi tạo tác vụ ZIP…'
+        : 'Đang khởi tạo tác vụ WAV ghép…',
       true
     );
+
     setStatus('Đang gửi yêu cầu xử lý tài liệu…');
 
     try {
       const formData = new FormData();
-      if (voice) formData.append('voice', voice);
+
+      if (voice) {
+        formData.append('voice', voice);
+      }
+
       formData.append('output', outputMode);
+
       if (selectedFile) {
         formData.append('file', selectedFile);
       } else {
         formData.append('text', text);
       }
 
+      // Do not automatically retry POST on HTTP 429.
+      // This avoids accidentally creating duplicate jobs.
       const send = () => fetchWithTimeout(
         '/api/batch',
         {
@@ -484,97 +791,164 @@ export function initBatch({ getVoices, getSelectedVoice, isModelReady }) {
         CREATE_TIMEOUT_MS,
         abortController.signal
       );
-      const createRes = await retryAfterJapaneseLoad(send, voice, abortController.signal);
+
+      const createRes = await retryAfterJapaneseLoad(
+        send,
+        voice,
+        abortController.signal
+      );
 
       if (!createRes.ok) {
-        throw new Error(await extractErrorMessage(createRes));
+        throw new Error(
+          await extractErrorMessage(createRes)
+        );
       }
 
       const created = await createRes.json();
+
       const jobId = created?.id || created?.job_id;
+
       if (!jobId) {
-        throw new Error('Máy chủ không trả về mã tác vụ (job_id).');
+        throw new Error(
+          'Máy chủ không trả về mã tác vụ (job_id).'
+        );
       }
+
       activeJobId = String(jobId);
 
-      await pollJobUntilDone(activeJobId, abortController.signal);
+      await pollJobUntilDone(
+        activeJobId,
+        abortController.signal
+      );
 
-      setProgress(96, 'Đang tải tệp kết quả…', true);
-      const resultRes = await fetchWithTimeout(
+      setProgress(
+        96,
+        'Đang tải tệp kết quả…',
+        true
+      );
+
+      // Retry the result download if rate limited.
+      const resultRes = await fetchBatchGetWithRetry(
         `/api/batch/${encodeURIComponent(activeJobId)}/result`,
         {
           method: 'GET',
           headers: authHeaders(),
         },
         60_000,
-        abortController.signal
+        abortController.signal,
+        showBatchRateLimit
       );
 
       if (!resultRes.ok) {
-        throw new Error(await extractErrorMessage(resultRes));
+        throw new Error(
+          await extractErrorMessage(resultRes)
+        );
       }
 
       const blob = await resultRes.blob();
+
       const ext = outputMode === 'zip' ? 'zip' : 'wav';
-      const baseName = (selectedFile?.name || 'vieneu-batch').replace(/\.[^/.]+$/, '');
+
+      const baseName = (
+        selectedFile?.name || 'vieneu-batch'
+      ).replace(/\.[^/.]+$/, '');
+
       const filename = `${baseName}.${ext}`;
+
       const url = URL.createObjectURL(blob);
+
       activeDownloadUrl = url;
 
       const a = document.createElement('a');
+
       a.href = url;
       a.download = filename;
       a.rel = 'noopener';
+
       document.body.appendChild(a);
+
       a.click();
       a.remove();
 
       setProgress(100, 'Hoàn tất', true);
-      setStatus(`✓ Đã tạo xong và tải về ${filename}`, 'success');
+
+      setStatus(
+        `✓ Đã tạo xong và tải về ${filename}`,
+        'success'
+      );
+
       hideProgressTimer = setTimeout(() => {
         if (!running) {
           setProgress(0, 'Đang chuẩn bị…', false);
         }
       }, COMPLETE_HIDE_MS);
+
     } catch (err) {
       revokeActiveDownloadUrl();
+
       if (err?.name === 'AbortError') {
         if (activeJobId) {
-          fetch(`/api/batch/${encodeURIComponent(activeJobId)}`, {
-            method: 'DELETE',
-            headers: authHeaders(),
-          }).catch(() => {});
+          fetch(
+            `/api/batch/${encodeURIComponent(activeJobId)}`,
+            {
+              method: 'DELETE',
+              headers: authHeaders(),
+            }
+          ).catch(() => {});
         }
+
         setProgress(0, 'Đã hủy', false);
+
         setStatus('Đã hủy tác vụ.');
       } else {
         setProgress(0, 'Lỗi xử lý', false);
-        setStatus(err?.message || 'Không thể xử lý tài liệu.', 'error');
+
+        setStatus(
+          err?.message || 'Không thể xử lý tài liệu.',
+          'error'
+        );
       }
     } finally {
       running = false;
       activeJobId = null;
       abortController = null;
+
       syncActionButtons();
     }
   }
 
-  wavBtn?.addEventListener('click', () => runBatch('wav'));
-  zipBtn?.addEventListener('click', () => runBatch('zip'));
+  wavBtn?.addEventListener(
+    'click',
+    () => runBatch('wav')
+  );
+
+  zipBtn?.addEventListener(
+    'click',
+    () => runBatch('zip')
+  );
+
   cancelBtn?.addEventListener('click', () => {
-    if (running && abortController) abortController.abort();
+    if (running && abortController) {
+      abortController.abort();
+    }
   });
 
   setProgress(0, 'Đang chuẩn bị…', false);
+
   syncActionButtons();
 
   return {
     populateVoices,
     syncActionButtons,
+
     startDefault: () => runBatch('wav'),
+
     isRunning: () => running,
+
     cancel: () => {
-      if (running && abortController) abortController.abort();
+      if (running && abortController) {
+        abortController.abort();
+      }
     },
   };
 }
