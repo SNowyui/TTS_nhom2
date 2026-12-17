@@ -69,4 +69,6 @@ Kiểm thử tích hợp trên Windows với mã backend tại `9997dc9`, mô h�
 | WEBHOOK-02 | Mô phỏng lỗi tổng hợp sau khi Batch được nhận. | **Pass**. Callback báo `error`, có mô tả lỗi và `result_url: null`. Chữ ký hợp lệ. API tải kết quả trả 409. |
 | WEBHOOK-03 | Bộ nhận trả 503 ở lần đầu, rồi 204 ở lần thứ hai. | **Pass**. Hai lần gửi có nội dung byte và chữ ký giống nhau, rồi lượt giao kết thúc sau khi nhận 204. |
 
+CI tự chạy lại ba ca webhook qua `tests/test_batch_webhook.py`, dùng bộ nhận HTTP cục bộ để đối chiếu body, chữ ký HMAC và lần gửi lại sau `503`.
+
 Sau khi cập nhật theo `main` tại `1d0b964`, chạy lại toàn bộ test theo cấu hình CI. Cả 115 test Python, 13 ca đặt tên WAV và 6 ca Batch retry đều qua.
