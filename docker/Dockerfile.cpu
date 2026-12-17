@@ -16,8 +16,12 @@ COPY requirements.txt .
 
 # Cài thư viện Python
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
-
+    && pip install --no-cache-dir -r requirements.txt \
+    && pip check
+# Install FFmpeg for MP3 and OGG audio encoding
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 COPY app/ app/
 COPY run.py .
 COPY docker/entrypoint.sh /usr/local/bin/vieneu-entrypoint

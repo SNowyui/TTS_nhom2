@@ -1,5 +1,7 @@
 # Core runtime. CPU-only install: torch is not needed.
-vieneu>=3.8.3
+vieneu==3.8.7
+tokenizers==0.22.2
+huggingface-hub<2.0
 fastapi>=0.115
 uvicorn>=0.30
 python-multipart>=0.0.9

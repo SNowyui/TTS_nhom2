@@ -22,8 +22,14 @@ RUN pip install --no-cache-dir \
     --index-url https://download.pytorch.org/whl/cu128
 
 # Install Transformers
-RUN pip install --no-cache-dir transformers==4.57.6
-
+RUN pip install --no-cache-dir \
+    -r requirements.txt \
+    transformers==4.57.6 \
+    && pip check
+# Install FFmpeg for MP3 and OGG audio encoding
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 # Copy application source code
 COPY app/ app/
 COPY run.py .

@@ -187,8 +187,19 @@ and a key for public deployments. The container listens on port `8765` and
 maps it to the same host port by default. Set `PORT` to change the host port.
 
 In source deployments, set `VIENEU_MODE=server` to enable server behavior.
-When `VIENEU_API_KEY` is non-empty, every `/api/*` route except `/api/health`
-requires an `X-API-Key` header. An empty key disables authentication. Set
+Server mode supports per-client API keys and the legacy
+`VIENEU_API_KEY` configuration.
+
+Configure `VIENEU_ADMIN_KEY` to enable API key management.
+Clients authenticate using `X-API-Key`, while administrator
+endpoints require `X-Admin-Key`.
+
+`VIENEU_DEFAULT_RPM` sets the default per-client rate limit
+(default: 60 requests per minute). Invalid or revoked client keys
+return HTTP 401. Rate limits and CPU queue overload return HTTP 429.
+
+The `/api/health` endpoint and CORS preflight requests do not
+require authentication. Set
 `VIENEU_CORS_ORIGINS` to a comma-separated allowlist of browser origins; it is
 empty by default. `VIENEU_CPU_QUEUE_SIZE` defaults to `4` waiting CPU requests,
 in addition to one request being processed. When full, synthesis and voice
@@ -234,3 +245,33 @@ ONNX Runtime reject the external-data file.
   cloning is a headline feature.
 - Long text is chunked internally (256 chars); there is no document/SRT import
   yet — the upstream Gradio app has one if you need the reference.
+## Docker Microservice
+
+Run the CPU server with PowerShell:
+
+```powershell
+$env:VIENEU_ADMIN_KEY = python -c "import secrets; print(secrets.token_urlsafe(32))"
+$env:VIENEU_DEFAULT_RPM = "60"
+
+docker compose -f docker/docker-compose.yml up -d --build
+```
+
+Open http://localhost:8765 and navigate to Settings to manage
+client API keys and view usage statistics.
+
+The administrator can create, list and revoke API keys,
+with a separate request-per-minute limit for each client.
+
+The server supports live PCM streaming and WAV, MP3 and OGG
+file generation. FFmpeg is included in both Dockerfiles.
+
+Model caches and runtime data are persisted through Docker
+volumes and bind mounts. Do not remove volumes unless their
+data is no longer needed.
+
+GPU deployment requires a compatible NVIDIA GPU and CUDA
+support in Docker. CPU deployment does not require CUDA.
+
+Keep administrator and client API keys private. Do not commit
+secrets to Git. Use HTTPS when exposing the service to untrusted
+networks.
