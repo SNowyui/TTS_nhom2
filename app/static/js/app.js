@@ -126,7 +126,7 @@ apiKeyForm?.addEventListener('submit', async (e) => {
 
 // Khởi tạo các module con
 const settings = initSettings({
-  onChange: () => {},
+  onChange: () => { },
   onOpenApiKeyModal: () => openApiKeyModal(),
   onServerSettingsLoaded: (srv) => {
     const previousDefault = selectDefaultVoice(
@@ -222,7 +222,7 @@ function formatError(err) {
   try {
     const json = JSON.stringify(err);
     if (json && json !== '{}') return json;
-  } catch {}
+  } catch { }
   return String(err);
 }
 
@@ -337,7 +337,10 @@ async function pollStatus() {
           ? 'Đang tải mô hình từ mạng…'
           : 'Đang nạp mô hình vào bộ nhớ…';
       }
-      pollHandle = setTimeout(pollStatus, 800);
+      pollHandle = setTimeout(
+        pollStatus,
+        st.mode === 'desktop' ? 800 : 3000
+      );
       return;
     }
 
@@ -374,8 +377,19 @@ async function pollStatus() {
     if (firstReady && settings?.get?.().autoClearError) hideError();
     if (firstReady || !loadedVoices.length) await loadVoices();
     settings?.notifyReloadFinished?.(st.precision, st.precision_reload_error);
-    pollHandle = setTimeout(pollStatus, 1500);
+    pollHandle = setTimeout(
+      pollStatus,
+      st.mode === 'desktop' ? 1500 : 5000
+    );
   } catch (err) {
+    if (err?.status === 429) {
+      pollHandle = setTimeout(
+        pollStatus,
+        Math.max(5000, err.retryAfterMs || 5000)
+      );
+      return;
+    }
+
     modelReady = false;
     syncButtons();
     if (statusDot) statusDot.className = 'dot error';

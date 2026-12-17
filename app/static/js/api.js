@@ -119,28 +119,39 @@ async function apiFetch(url, options = {}) {
   }
 
   // Distinguish rate limiting from CPU queue overload
+  // Distinguish rate limiting from CPU queue overload
   if (res.status === 429) {
     const data = await res.json().catch(() => ({}));
-    const retry = Number(res.headers.get('Retry-After'));
+    const retryAfterMs = getRetryAfterMs(res);
 
-    const wait = Number.isFinite(retry) && retry > 0
-      ? ` Vui lòng thử lại sau ${retry} giây.`
-      : ' Vui lòng thử lại sau.';
+    const wait =
+      ` Vui lòng thử lại sau ${Math.ceil(retryAfterMs / 1000)} giây.`;
 
-    if (data?.code === 'rate_limit_exceeded') {
-      throw new Error(
-        'Bạn đã vượt giới hạn số lượt gọi API (429).' + wait
-      );
-    }
+    const message = data?.code === 'rate_limit_exceeded'
+      ? 'Bạn đã vượt giới hạn số lượt gọi API (429).' + wait
+      : 'Hàng đợi xử lý của máy chủ đang đầy (429).' + wait;
 
-    throw new Error(
-      'Hàng đợi xử lý của máy chủ đang đầy (429).' + wait
-    );
-  }
+    const error = new Error(message);
+    error.status = 429;
+    error.retryAfterMs = retryAfterMs;
 
+    throw error;
+  };
   return res;
 }
+export function getRetryAfterMs(res) {
+  const raw = res.headers.get('Retry-After');
 
+  if (raw !== null && raw.trim() !== '') {
+    const seconds = Number(raw);
+
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.max(1000, seconds * 1000);
+    }
+  }
+
+  return 5000;
+}
 async function readErrorDetail(res, fallback) {
   const defaultMsg = fallback || `Lỗi máy chủ (${res.status})`;
   const rawText = await res.text().catch(() => '');
