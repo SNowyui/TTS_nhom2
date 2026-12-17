@@ -1,16 +1,18 @@
 # Hợp đồng HTTP API VieNeu TTS
 
-Bản Tuần 1 để nhóm duyệt. Ví dụ dùng `http://127.0.0.1:8765`, địa chỉ mặc định của `run.py`. FastAPI cung cấp giao diện thử API tại `/docs` và schema tại `/openapi.json`.
+Hợp đồng cho Desktop và Internal TTS Microservice. Ví dụ dùng `http://127.0.0.1:8765`, địa chỉ mặc định của `run.py`. FastAPI cung cấp giao diện thử API tại `/docs` và schema tại `/openapi.json`.
 
 ## Cấu hình khi khởi động
 
 | Biến môi trường | Hành vi |
 | --- | --- |
 | `VIENEU_MODE` | Nhận `desktop` (mặc định) hoặc `server`. `run.py` tự mở trình duyệt ở `desktop` trừ khi có `--no-browser`. `server` chạy không mở trình duyệt. Chọn địa chỉ lắng nghe bằng `--host`. |
-| `VIENEU_DATA_DIR` | Ghi đè thư mục dữ liệu. Đường dẫn tương đối tính từ thư mục làm việc. Mặc định là `data/` trong checkout khi chạy từ mã nguồn hoặc `%LOCALAPPDATA%\VieNeuTTS` trong bản đóng gói. Thư mục này chứa thư viện `user_voices.json`, tệp tham chiếu tạm và model do bản thin tải xuống. |
-| `VIENEU_API_KEY` | Không đặt hoặc để rỗng thì tắt xác thực. Trong `server` mode, nếu có giá trị thì mọi `/api/*` trừ `/api/health` yêu cầu header `X-API-Key` khớp chính xác. Khóa không được ghi vào log hoặc phản hồi. |
+| `VIENEU_DATA_DIR` | Ghi đè thư mục dữ liệu. Đường dẫn tương đối tính từ thư mục làm việc. Mặc định là `data/` trong checkout khi chạy từ mã nguồn hoặc `%LOCALAPPDATA%\VieNeuTTS` trong bản đóng gói. Dữ liệu gồm `user_voices.json`, `api_keys.json`, `usage.db`, tệp tạm và model do bản thin tải xuống. |
+| `VIENEU_API_KEY` | Key client dùng chung trước đây, tiếp tục gửi qua `X-API-Key`. Server ghi nhận key này dưới client ID `legacy`. |
+| `VIENEU_ADMIN_KEY` | Key quản trị trong server mode, gửi qua `X-Admin-Key`. Nếu bỏ trống, các endpoint quản trị trong server mode trả `403`. |
+| `VIENEU_DEFAULT_RPM` | Hạn mức mặc định mỗi client trong server mode, nhận số nguyên dương. Mặc định `60` lượt/phút và áp dụng cho key `legacy`. Có thể đặt riêng `rate_limit_rpm` khi tạo key client. |
 | `VIENEU_CORS_ORIGINS` | Danh sách origin trình duyệt được phép, phân cách bằng dấu phẩy (ví dụ `https://app.example,https://admin.example`). Mặc định rỗng, không cho phép cross-origin. Không thêm dấu `/` sau hostname. |
-| `VIENEU_CPU_QUEUE_SIZE` | Số request được chờ ngoài một request CPU đang chạy; mặc định `4`, nhận số nguyên không âm. Áp dụng cho `POST /api/speech` và `POST /api/voices` trong server mode trên CPU. Hết chỗ trả `429` và `Retry-After: 1`; `0` chỉ nhận tối đa một request tại một thời điểm. |
+| `VIENEU_CPU_QUEUE_SIZE` | Số request được chờ ngoài một request CPU đang chạy; mặc định `4`, nhận số nguyên không âm. `POST /api/speech`, `POST /api/voices` và `POST /api/batch` dùng chung giới hạn này trong server mode trên CPU. Hết chỗ trả `429` và `Retry-After: 1`. Giá trị `0` cho phép một tác vụ CPU đang giữ suất. |
 | `VIENEU_WEBHOOK_ORIGINS` | Danh sách origin đích cho batch webhook, phân cách bằng dấu phẩy. Ví dụ `https://learning.example,http://worker:9000`. Chế độ desktop cũng chấp nhận đích loopback. |
 | `VIENEU_WEBHOOK_TIMEOUT` | Thời gian chờ kết nối và đọc phản hồi cho mỗi lần gửi webhook, tính bằng giây. Mặc định `5`. |
 
@@ -33,7 +35,7 @@ xác thực và reverse proxy có TLS.
 
 | Endpoint | Phản hồi `200 OK` |
 | --- | --- |
-| `GET /api/health` | `{"ok": true, "state": "ready"}`. Khi `state` là `loading` hoặc `error`, `ok` là `false` và HTTP vẫn trả `200`. |
+| `GET /api/health` | `{"ok": true, "state": "ready", "mode": "server"}`. `mode` nhận `server` hoặc `desktop`. Khi `state` là `loading` hoặc `error`, `ok` là `false` và HTTP vẫn trả `200`. |
 | `GET /api/status` | `mode`, `state`, `engine`, `device`, `precision`, `reason`, `gpu`, `load_seconds`, `sample_rate`, `voices`, `error`, `voice_library_error`, `download` và `japanese`. |
 
 - `state` nhận `loading`, `ready` hoặc `error`. `error` là chuỗi mô tả lỗi hoặc `null`.
@@ -43,6 +45,42 @@ xác thực và reverse proxy có TLS.
 - `voice_library_error` là thông báo khi thư viện giọng tùy chỉnh không đọc được, hoặc `null` khi bình thường. Model vẫn có thể ở trạng thái `ready` và tổng hợp bằng giọng hệ thống.
 - `download` có `active` (boolean), `done` và `total` (byte), `file` (tên tệp hoặc chuỗi rỗng), `error` (chuỗi hoặc `null`).
 - `japanese.state` nhận `disabled`, `not_loaded`, `loading`, `ready` hoặc `error`. Ở trạng thái `disabled`, cập nhật bản chạy từ mã nguồn bằng `python -m pip install -r requirements.txt` rồi khởi động lại ứng dụng. Kokoro chỉ tải khi nhận yêu cầu tiếng Nhật hợp lệ đầu tiên; `japanese.download` có `done` và `total` (byte) cho từng tệp đang tải.
+
+## API key và quản trị
+
+Trong `server` mode, xác thực client được bật khi có `VIENEU_API_KEY`, có `VIENEU_ADMIN_KEY` hoặc kho key đã có bản ghi. Gửi key client qua `X-API-Key` cho các API thông thường. Key thiếu, sai hoặc đã thu hồi trả `401` với `WWW-Authenticate: ApiKey`. `/api/health` và CORS preflight được truy cập công khai. Chế độ `desktop` dùng luồng gọi API cục bộ và các endpoint quản trị trả `404`.
+
+Gửi `X-Admin-Key` cho các thao tác dưới đây. Key quản trị lấy từ `VIENEU_ADMIN_KEY`. Key quản trị thiếu, sai hoặc chưa được cấu hình trả `403` trên server.
+
+| Endpoint | Yêu cầu và phản hồi |
+| --- | --- |
+| `POST /api/admin/keys` | JSON gồm `client_id`, `project` tùy chọn (mặc định `default`) và `rate_limit_rpm` tùy chọn. Trả `201` với `api_key` và thông tin client, kèm `Cache-Control: no-store`. |
+| `GET /api/admin/keys` | Trả `200` với `{"keys": [...]}`. Mỗi mục gồm `client_id`, `project`, `status`, `rate_limit_rpm` và `created_at`. |
+| `POST /api/admin/keys/{client_id}/revoke` | Trả `200` với thông tin client và `status: "revoked"`. Client chưa có trong kho trả `404`. |
+| `GET /api/admin/usage` | Trả thống kê sử dụng. Xem mục [Thống kê sử dụng](#thống-kê-sử-dụng). |
+
+`client_id` dùng ASCII, dài tối đa 128 ký tự và phải khác rỗng sau khi cắt khoảng trắng. ID đã có hoặc ID dành riêng `legacy` trả `400`. Key gốc được trả đúng lúc tạo. `DATA/api_keys.json` lưu bản băm SHA-256 cùng thông tin client. Danh sách và phản hồi thu hồi chỉ trả thông tin client. Key `legacy` được cấu hình và thay thế qua `VIENEU_API_KEY`.
+
+Ví dụ cURL tạo key. Lưu giá trị `api_key` từ phản hồi ở nơi lưu bí mật của client.
+
+```bash
+curl --fail-with-body -X POST http://127.0.0.1:8765/api/admin/keys \
+  -H "X-Admin-Key: $VIENEU_ADMIN_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"client_id":"elearning","project":"Lop hoc","rate_limit_rpm":60}'
+```
+
+## Thống kê sử dụng
+
+`GET /api/admin/usage` nhận các tham số query tùy chọn `client_id`, `start` và `end`. Mốc thời gian dùng ISO 8601. Giá trị thiếu múi giờ được hiểu là UTC. Khoảng lọc gồm `start` và loại `end`. Nếu `start >= end`, API trả `400`.
+
+Phản hồi mẫu.
+
+```json
+{"total_calls": 2, "total_chars": 9, "error_rate": 0.5}
+```
+
+`total_calls` gồm cả lượt thành công và lượt lỗi. `total_chars` cộng ký tự từ phản hồi HTTP `2xx` hoàn tất. Batch tính ký tự khi API nhận job và trả `202`. `error_rate` là tỷ lệ lượt lỗi trên tổng lượt, từ `0` đến `1`. Dữ liệu lưu trong `DATA/usage.db` và có thời gian lưu tối đa 90 ngày trong thống kê. Với key hợp lệ, bản ghi dùng `client_id` gắn với key.
 
 ## Thư viện giọng
 
@@ -87,24 +125,50 @@ không có prefix tiếp tục chạy tiếng Việt.
 {"text": "こんにちは。", "voice": "ja:jf_alpha", "lang": "ja", "stream": true}
 ```
 
-`text` bắt buộc và dài 1–3000 ký tự. Nội dung chỉ gồm khoảng trắng trả `400`. Khi bỏ qua `voice`, ứng dụng dùng `default_voice` trong cài đặt. `stream` mặc định là `true`.
+`text` bắt buộc và dài 1–3000 ký tự. Nội dung chỉ gồm khoảng trắng trả `400`. Khi bỏ qua `voice`, ứng dụng dùng `default_voice` hoặc giọng Nhật mặc định, tùy ngôn ngữ. `format` nhận `wav`, `mp3`, `ogg` hoặc `pcm`.
 
 Yêu cầu hợp lệ đầu tiên tới `/api/speech` hoặc `/api/batch` dùng giọng Nhật khởi động một luồng tải Kokoro trong nền. Trong khi chờ, hai endpoint trả `503` với `Retry-After: 2`. `/api/status` tiếp tục trả trạng thái và tiến độ qua `japanese`. Gửi lại yêu cầu khi `japanese.state` là `ready`. Nếu lần tải thất bại, yêu cầu tiếng Nhật tiếp theo bắt đầu lượt tải mới. Tệp cấu hình, trọng số và giọng tải về đều được kiểm tra SHA-256 trước khi đưa vào bộ nhớ đệm.
 
-| `stream` | Phản hồi `200 OK` |
-| --- | --- |
-| `true` | `audio/pcm`, mono, PCM signed 16-bit little-endian, 48 kHz. Các header `X-Sample-Rate: 48000`, `X-Channels: 1` và `X-Sample-Format: s16le` mô tả định dạng. Giữ lại byte lẻ ở cuối mỗi chunk mạng để ghép vào chunk tiếp theo. Hủy request để dừng stream. |
-| `false` | `audio/wav` hoàn chỉnh, mono, PCM 16-bit, 48 kHz. |
+| `format` | Với `stream: true` | Với `stream: false` |
+| --- | --- | --- |
+| Bỏ qua | PCM stream `audio/pcm` | Tệp WAV `audio/wav` |
+| `pcm` | PCM stream `audio/pcm` | Toàn bộ PCM trong một phản hồi `audio/pcm` |
+| `wav` | `400` | Tệp WAV `audio/wav` |
+| `mp3` | `400` | Tệp MP3 `audio/mpeg` |
+| `ogg` | `400` | Tệp OGG `audio/ogg` |
+
+Khi bỏ qua `stream`, yêu cầu tự chọn stream nếu thiếu `format` hoặc dùng `pcm`. Các định dạng `wav`, `mp3` và `ogg` tự chọn xuất tệp cho trường hợp bỏ qua `stream`. Âm thanh đầu ra mono 48 kHz. Phản hồi PCM dùng signed 16-bit little-endian và có `X-Sample-Rate: 48000`, `X-Channels: 1`, `X-Sample-Format: s16le`. Ghép byte lẻ ở cuối một chunk mạng với chunk kế tiếp. Hủy request để dừng stream. Khi bộ mã hóa âm thanh không thực hiện được yêu cầu, API trả `503`.
+
+Ví dụ Python xuất MP3.
+
+```python
+import os
+from pathlib import Path
+
+import requests
+
+response = requests.post(
+    "http://127.0.0.1:8765/api/speech",
+    headers={"X-API-Key": os.environ["VIENEU_CLIENT_KEY"]},
+    json={"text": "Xin chào.", "stream": False, "format": "mp3"},
+    timeout=60,
+)
+response.raise_for_status()
+Path("speech.mp3").write_bytes(response.content)
+```
 
 ## Lỗi chung
 
 Các API về giọng và tổng hợp yêu cầu model sẵn sàng. Model đang tải trả `425`, model tải lỗi trả `503`. Lỗi do ứng dụng kiểm tra có dạng `{"detail": "thông báo"}`. Dữ liệu yêu cầu sai schema hoặc thiếu trường bắt buộc trả `422` với `detail` là mảng lỗi của FastAPI.
 
-Trong `server` mode khi xác thực được bật, thiếu hoặc sai `X-API-Key` trả `401`
-với `WWW-Authenticate: ApiKey`. Hàng đợi CPU đầy trả `429` với header
-`Retry-After: 1`. `/api/health` không yêu cầu khóa để Docker có thể kiểm tra
-liveness. CORS chỉ cho các origin trong `VIENEU_CORS_ORIGINS`; `OPTIONS`
-preflight không cần API key.
+CORS cho phép các origin trong `VIENEU_CORS_ORIGINS`. Trình duyệt có thể đọc `Retry-After` và các header hạn mức trong phản hồi CORS hợp lệ.
+
+| Nguyên nhân HTTP `429` | Dấu hiệu | Cách thử lại |
+| --- | --- | --- |
+| Client hết lượt gọi theo cửa sổ trượt 60 giây | `{"detail":"Rate limit exceeded","code":"rate_limit_exceeded"}`, `X-RateLimit-Remaining: 0` | Chờ số giây trong `Retry-After`. |
+| Hết suất CPU | `{"detail":"CPU request queue is full"}` | Thử lại theo `Retry-After: 1`. Speech, Clone Voice và Batch dùng chung số suất CPU. |
+
+`X-RateLimit-Remaining` cho biết số lượt còn lại của client. `X-RateLimit-Reset` là Unix timestamp theo giây khi lượt cũ nhất trong cửa sổ hiện tại hết hạn. Phản hồi của client đã xác thực có thể mang các header hạn mức kể cả khi bước xử lý sau đó trả lỗi. Batch giữ suất CPU đến khi job kết thúc hoặc hủy có hiệu lực. Việc đóng stream giải phóng suất sau khi phản hồi stream kết thúc.
 
 ## Đọc tài liệu và phụ đề
 
@@ -116,13 +180,38 @@ preflight không cần API key.
 | `GET /api/batch/{id}/result` | Trả tệp tải xuống với MIME `audio/wav`, `audio/mpeg`, `audio/ogg` hoặc `application/zip`. Tác vụ chưa có kết quả trả `409`. |
 | `DELETE /api/batch/{id}` | Nhận yêu cầu hủy và trả `202` với trạng thái tác vụ. Kiểm tra lại `GET /api/batch/{id}` để xác nhận `cancelled`. Tác vụ đã ở `ready` hoặc `error` trả `409`. |
 
-ID chưa tồn tại hoặc đã hết hạn trả `404`. Upload file quá 10 MiB trả `413`. Batch có một worker với số chỗ chờ bằng `VIENEU_CPU_QUEUE_SIZE`. Khi đầy, thụ lý batch mới trả `429` với `Retry-After: 1`. Batch dùng cùng khóa CPU với tổng hợp và nhân bản giọng. Hủy dừng sau khung inference đang chạy, hoặc dừng ngay khi job đang chờ khóa. Kết quả và bản ghi hết hạn sau một giờ kể từ khi job kết thúc. File đang được tải giữ đến khi tải xong. Kết quả được lưu tạm trong `DATA/batch`.
+ID chưa tồn tại hoặc đã hết hạn trả `404`. Upload file quá 10 MiB trả `413`. Batch có một worker và giới hạn job đang hoạt động bằng `VIENEU_CPU_QUEUE_SIZE + 1`. Batch dùng cùng khóa CPU với tổng hợp và nhân bản giọng. Khi hàng đợi job hoặc hàng đợi webhook đầy, API có thể trả `429` với `detail` lần lượt là `batch queue is full` hoặc `batch webhook queue is full`. Hủy dừng sau khung inference đang chạy, hoặc dừng ngay khi job đang chờ khóa. Kết quả và bản ghi hết hạn sau một giờ kể từ khi job kết thúc. File đang được tải giữ đến khi tải xong. Kết quả được lưu tạm trong `DATA/batch`.
 
 ### Webhook khi batch kết thúc
 
-Khi có `webhook_url`, server gửi `POST` với JSON gồm `job_id`, `state`, `result_url`, `error` và `timestamp` UTC. Các trạng thái phát webhook là `ready` và `error`. `result_url` là đường dẫn tương đối trong ứng dụng khi `ready` và là `null` khi `error`. Nếu có `webhook_secret`, header `X-VieNeu-Signature` chứa `sha256=<hex>` tính bằng HMAC-SHA256 trên đúng bytes của body.
+Trong server mode, origin của `webhook_url` phải có trong `VIENEU_WEBHOOK_ORIGINS`. Origin gồm giao thức, tên máy chủ và cổng. Desktop còn chấp nhận đích loopback. URL có thông tin đăng nhập hoặc đoạn fragment trả `400`. Gửi `webhook_secret` yêu cầu có `webhook_url`.
 
-Webhook có tối đa ba lần gửi. Lỗi kết nối, timeout, HTTP `408`, `429` và `5xx` được thử lại. Gửi webhook diễn ra trong worker riêng và kết quả batch vẫn có thể tải nếu đích callback lỗi. Phản hồi chuyển hướng kết thúc lượt gửi. Một yêu cầu có webhook có thể nhận `429` khi hàng đợi gửi webhook đã đầy.
+Khi job đạt `ready` hoặc `error`, server gửi `POST` với `Content-Type: application/json` và các trường `job_id`, `state`, `result_url`, `error`, `timestamp`. `timestamp` dùng ISO 8601 UTC. Với `ready`, `result_url` là đường dẫn tương đối và `error` là `null`. Dùng `X-API-Key` khi tải kết quả ở chế độ server có xác thực. Với `error`, `result_url` là `null` và `error` mô tả lỗi. Các job đã hủy không phát webhook.
+
+Nếu có `webhook_secret`, server gửi `X-VieNeu-Signature: sha256=<hex>`. Bên nhận tính HMAC-SHA256 từ **byte thô của body** và so sánh chữ ký trước khi xử lý JSON. Webhook có tối đa ba lần gửi cùng body và chữ ký. Lỗi kết nối, timeout, HTTP `408`, `429` và `5xx` được thử lại. Phản hồi `2xx` kết thúc lượt giao. Các mã khác, gồm chuyển hướng, kết thúc mà không thử lại. Gửi webhook dùng worker riêng, nên kết quả Batch đã sẵn sàng vẫn có thể tải khi đích callback lỗi.
+
+Ví dụ Node.js tạo một Batch OGG trong ZIP. `VIENEU_WEBHOOK_URL` là địa chỉ callback đã được cho phép, nếu cần callback.
+
+```javascript
+const form = new FormData();
+form.set('text', 'Xin chào.');
+form.set('output', 'zip');
+form.set('format', 'ogg');
+if (process.env.VIENEU_WEBHOOK_URL) {
+  form.set('webhook_url', process.env.VIENEU_WEBHOOK_URL);
+  if (process.env.VIENEU_WEBHOOK_SECRET) {
+    form.set('webhook_secret', process.env.VIENEU_WEBHOOK_SECRET);
+  }
+}
+const response = await fetch('http://127.0.0.1:8765/api/batch', {
+  method: 'POST',
+  headers: { 'X-API-Key': process.env.VIENEU_CLIENT_KEY },
+  body: form,
+});
+if (!response.ok) throw new Error(await response.text());
+const { id } = await response.json();
+console.log(id);
+```
 
 ### Đoạn văn bản và mốc thời gian
 
@@ -141,7 +230,7 @@ Ví dụ một mục SRT sau khi phân tích.
 {"index": 1, "start_ms": 1000, "end_ms": 4000, "text": "Xin chào!"}
 ```
 
-- WAV là PCM 16-bit little-endian mono 48 kHz. Với TXT và DOCX, các đoạn được nối tiếp. Với SRT, WAV đặt từng mục vào khoảng `[start_ms, end_ms)`, giữ khoảng trống bằng im lặng và cắt phần âm thanh vượt mốc kết thúc. Các mục chồng thời gian được trộn và giới hạn biên độ PCM. ZIP có một WAV độc lập cho mỗi đoạn hoặc mục phụ đề theo thứ tự nguồn, đặt tên `0001.wav`, `0002.wav` và tiếp tục như vậy.
+- WAV là PCM 16-bit little-endian mono 48 kHz. Với TXT và DOCX, các đoạn được nối tiếp. Với SRT, WAV đặt từng mục vào khoảng `[start_ms, end_ms)`, giữ khoảng trống bằng im lặng và cắt phần âm thanh vượt mốc kết thúc. Các mục chồng thời gian được trộn và giới hạn biên độ PCM. Quy tắc nối đoạn và giữ mốc SRT cũng áp dụng khi xuất một tệp MP3 hoặc OGG. ZIP chứa một tệp độc lập cho mỗi đoạn hoặc mục phụ đề theo thứ tự nguồn, đặt tên `0001.<format>`, `0002.<format>` và tiếp tục như vậy.
 - Backend kiểm tra đầu vào trước khi trả `202`. Định dạng tệp sai, UTF-8 lỗi, SRT sai cú pháp hoặc thời gian, đầu vào rỗng, hoặc gửi đồng thời `file` và `text` trả `400`. Giá trị `output` sai schema trả `422`.
 - Khi sinh âm thanh lỗi sau lúc nhận job, endpoint trạng thái trả `200` với `state` là `error` và trường `error` giải thích nguyên nhân.
 
