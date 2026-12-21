@@ -242,3 +242,42 @@ Ví dụ một mục SRT sau khi phân tích.
 - GPU dùng `bf16/fp16`. Trên CPU, `VIENEU_PRECISION=fp32|int8` được ưu tiên hơn cấu hình đã lưu. Cả hai trường hợp vẫn cho phép đổi giọng mặc định và giữ lựa chọn Precision CPU đã lưu.
 - Với một bộ trọng số cục bộ, yêu cầu chọn mức thiếu trọng số trả `400`. Khi khởi động với lựa chọn đã lưu không có trong bộ cục bộ, máy chủ dùng mức có sẵn và báo mức thực tế qua `GET /api/status`. Một giá trị `VIENEU_PRECISION` hợp lệ mà bộ cục bộ không hỗ trợ sẽ báo lỗi rõ ràng khi nạp mô hình.
 - `POST /api/shutdown` nhận lệnh từ địa chỉ loopback khi chạy Desktop bằng `run.py` và trả `202` với `{"ok": true}` trước khi tắt. Chế độ server và yêu cầu từ origin khác trả `403`. Nếu chạy bằng launcher không cung cấp callback tắt app thì trả `503`.
+
+## Kiểm thử tải và hủy yêu cầu
+
+Trong server mode trên CPU, đặt `VIENEU_CPU_QUEUE_SIZE=1` để có một tác vụ chạy
+và một tác vụ chờ. Mỗi client dùng một `X-API-Key` riêng. Đổi `X-Client-ID`
+không chuyển hạn mức của khóa đã xác thực sang client khác.
+
+1. Mở `POST /api/speech` với `stream=true`, nhận một khung PCM và giữ kết nối.
+   Gửi `POST /api/batch` bằng khóa khác. Trạng thái `running` có thể bao gồm
+   thời gian worker chờ khóa CPU.
+2. Khi cả hai suất đã dùng, gửi đồng thời Speech, Batch và tải giọng lên.
+   Cả ba trả `429`, `detail: "CPU request queue is full"` và `Retry-After: 1`.
+   `GET /api/voices` vẫn trả `200` nếu client còn lượt gọi trong phút.
+3. Hủy Batch bằng `DELETE`, đợi `cancelled` rồi đóng luồng PCM từ phía client.
+   Không chờ một mã HTTP mới sau khi đã nhận phần đầu phản hồi `200`.
+4. Thử lại với Batch đang giữ khóa CPU. Sau mỗi lần hủy, kiểm tra hàng đợi
+   đã trống, lấy lại được khóa và tổng hợp được một tệp WAV mới.
+
+Xem [lệnh kiểm thử và cấu hình giám sát](../README.md#tts-5) để chạy lại
+kịch bản trên máy cục bộ. Số liệu thời gian dùng âm thanh giả lập.
+
+## Hợp đồng dự kiến cho TTS-5
+
+**Chờ triển khai phía máy chủ.** Bảng này ghi giả định để nhóm đối chiếu khi
+tích hợp. Bản `ec08c21` chưa cung cấp sáu khả năng dưới đây. Tên trường, mã lỗi
+và quyền truy cập cần được xác nhận trước khi dùng trong ứng dụng. Một phản hồi
+`200` khi gửi thêm trường JSON có thể chỉ có nghĩa là máy chủ bỏ qua trường đó.
+
+| Tính năng | Hành vi mà bài kiểm thử yêu cầu |
+| --- | --- |
+| `rotate_key` | `POST /api/admin/keys/{client_id}/rotate` với `X-Admin-Key` trả `200`, `api_key` mới và `Cache-Control: no-store`. Giữ nguyên client, dự án và RPM. Khóa cũ trả `401` ở lượt tiếp theo, kể cả sau khi đọc lại kho khóa. Không có client trả `404`. |
+| `scopes` | Khi tạo khóa qua `POST /api/admin/keys`, `{"client_id":"reader","scopes":["speech"]}` cho phép Speech. Đọc danh sách giọng và tạo Batch bằng khóa này trả `403`. |
+| Hạn mức ký tự | Tạo khóa với `quota_chars: 3`. Hai yêu cầu đọc “Ấm” và “á” dùng đủ ba ký tự Unicode. Đọc thêm một ký tự trả `429` với `code: "quota_exceeded"`. Hạn mức của client khác giữ nguyên. Chu kỳ đặt lại chưa được xác định. |
+| `GET /api/metrics` | Dùng `X-API-Key` hợp lệ. Thiếu khóa trả `401` hoặc `403`. Trả văn bản Prometheus hoặc OpenMetrics, không chứa bí mật. Bộ đếm HTTP có nhãn `status="429"` tăng khi từ chối yêu cầu do RPM hoặc hàng đợi đầy. |
+| `speed` | `POST /api/speech` với `format: "wav"` và `speed: 1.0` giữ thời lượng mặc định. `1.5` rút ngắn thời lượng ở cùng tần số lấy mẫu. Giá trị 0 hoặc âm trả `400` hoặc `422`. |
+| `overflow_cues` | `GET /api/batch/{id}` khi SRT đã `ready` trả số đoạn vượt thời lượng cho phép. Đoạn 50 ms trong cửa sổ 10 ms tính một lần. Đoạn vừa đúng 50 ms không tính. Phần vượt vẫn bị cắt theo mốc kết thúc. |
+
+Khi nghiệm thu, chạy bộ kiểm thử với `TTS5_STRICT=1` và bài tải với `--strict`.
+Nếu hợp đồng chính thức thay đổi, cập nhật bảng và bài kiểm thử cùng lúc.
