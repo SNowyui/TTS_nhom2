@@ -151,7 +151,7 @@ the default.
 |---|---|
 | `GET /api/status` | `state` (`loading`/`ready`/`error`), engine, device, precision, reason, load time |
 | `GET /api/voices` | preset + cloned voices |
-| `POST /api/speech` | `{text, voice, stream}` → `audio/pcm` (48 kHz s16le mono) or `audio/wav` |
+| `POST /api/speech` | `{text, voice, lang, stream, format}` → streaming PCM (48 kHz s16le mono) or a WAV, MP3, OGG or PCM file |
 | `POST /api/voices` | multipart `name` + `audio` → clone a voice, persisted to `data/user_voices.json` |
 | `GET /api/health` | liveness for a shell/supervisor |
 
@@ -243,8 +243,8 @@ ONNX Runtime reject the external-data file.
   (`max_streams`), so a GPU build can serve multiple listeners.
 - First voice clone pays ~20 s of one-time encoder init. Warm it at startup if
   cloning is a headline feature.
-- Long text is chunked internally (256 chars); there is no document/SRT import
-  yet — the upstream Gradio app has one if you need the reference.
+- For document and SRT uploads, use the [Batch API](docs/API_CONTRACT.md#đọc-tài-liệu-và-phụ-đề).
+
 ## Docker Microservice
 
 Run the CPU server with PowerShell:
@@ -275,3 +275,156 @@ support in Docker. CPU deployment does not require CUDA.
 Keep administrator and client API keys private. Do not commit
 secrets to Git. Use HTTPS when exposing the service to untrusted
 networks.
+
+## TTS-5
+
+### Kiểm thử tải cục bộ
+
+Chạy từ thư mục gốc trong môi trường Python 3.11+ đã cài `requirements.txt`.
+Bài tải tự mở Uvicorn trên một cổng loopback trống, tạo khóa trong thư mục tạm
+và xóa dữ liệu sau khi chạy. Không cần khóa production hoặc tải trọng số.
+
+```bash
+python -m pip install httpx
+python -m unittest discover -s tests -p test_tts5.py -v
+python -m benchmarks.tts5_load --clients 6 --rounds 3
+```
+
+Chọn 3–24 client và 1–20 vòng. Mỗi vòng giữ một luồng PCM, cho Batch chờ
+khóa CPU, rồi gọi đồng thời Speech, Batch, tải giọng và đọc danh sách giọng.
+Script hủy cả Batch đang chờ lẫn Batch đang tổng hợp, ngắt kết nối PCM và
+thử tạo WAV mới. Một client riêng kiểm tra giới hạn một lượt/phút.
+
+- `burst` đếm phản hồi trong đợt gọi đồng thời. Ba loại POST phải nhận
+  `429` khi hàng đợi đầy, còn GET phải nhận `200`.
+- `burst_p95_ms` là phân vị 95 của thời gian phản hồi trong đợt đó. Mô hình
+  giả lập chỉ phục vụ kiểm thử đồng thời. Đo tốc độ model thật bằng
+  [benchmark Docker](benchmarks/benchmark_docker.py).
+- `cpu_recovered` xác nhận lấy lại được khóa và hàng đợi đã trống.
+  `unavailable` liệt kê API chưa thể kiểm tra. Khi có API xoay khóa, script
+  dành riêng client cuối để đổi khóa trong lúc các client còn lại gửi tải.
+
+Sáu [tính năng dự kiến](docs/API_CONTRACT.md#hợp-đồng-dự-kiến-cho-tts-5)
+có thể hiện `skipped` trên phiên bản chưa hỗ trợ. Khi nghiệm thu đầy đủ, dùng
+các lệnh sau trong Bash. Bộ test sẽ thất bại nếu còn thiếu tính năng. Script
+tải trả mã 2 nếu thiếu xoay khóa hoặc metrics, mã 1 khi kiểm tra hành vi thất bại.
+
+```bash
+TTS5_STRICT=1 python -m unittest discover -s tests -p test_tts5.py -v
+python -m benchmarks.tts5_load --strict
+```
+
+### HTTPS cho production
+
+Ví dụ dùng Docker Compose cho TTS, Caddy 2 và Prometheus chạy trực tiếp trên
+cùng máy Linux. Trỏ DNS của tên miền thật về máy chủ, mở TCP 80 và 443 cho
+[Caddy tự cấp và gia hạn chứng chỉ](https://caddyserver.com/docs/automatic-https).
+Giữ cổng 8765, 9180, 9090 và giao diện quản trị Caddy trong mạng riêng.
+
+1. Nạp `VIENEU_ADMIN_KEY` từ kho bí mật của máy chủ. Dùng khóa riêng cho từng
+   client theo [hướng dẫn cấp khóa](docs/API_CONTRACT.md#api-key-và-quản-trị).
+   Chạy từ thư mục gốc, kiểm tra Docker chỉ công bố cổng trên loopback và
+   đợi `/api/health` trả `"ok":true` cùng `"mode":"server"`.
+
+   ```bash
+   : "${VIENEU_ADMIN_KEY:?VIENEU_ADMIN_KEY is required}"
+   export VIENEU_ADMIN_KEY PORT=127.0.0.1:8765
+   docker compose -f docker/docker-compose.yml up -d --build
+   docker compose -f docker/docker-compose.yml port vieneu-tts 8765
+   curl -fsS http://127.0.0.1:8765/api/health
+   ```
+
+2. Thay `tts.example.com` bằng tên miền của bạn trong `/etc/caddy/Caddyfile`.
+   Ví dụ chỉ công khai Speech và danh sách giọng cho client có khóa. Batch,
+   quản trị, giao diện web và metrics dùng đường nội bộ. Giữ cấu hình proxy
+   mặc định để việc đóng luồng PCM từ client có thể truyền đến máy chủ.
+
+   ```caddyfile
+   {
+       metrics
+   }
+
+   tts.example.com {
+       @speech {
+           method POST
+           path /api/speech
+       }
+       @voices {
+           method GET
+           path /api/voices
+       }
+       handle @speech {
+           reverse_proxy 127.0.0.1:8765 {
+               header_up -X-Admin-Key
+           }
+       }
+       handle @voices {
+           reverse_proxy 127.0.0.1:8765 {
+               header_up -X-Admin-Key
+           }
+       }
+       handle {
+           respond 404
+       }
+   }
+
+   http://127.0.0.1:9180 {
+       bind 127.0.0.1
+       metrics /metrics
+   }
+   ```
+
+3. Kiểm tra trước khi nạp lại Caddy. Lệnh gọi thiếu khóa phải trả `401` và
+   đường quản trị qua HTTPS phải trả `404`. Nếu khác, kiểm tra cấu hình khóa
+   và proxy trước khi mở dịch vụ cho client.
+
+   ```bash
+   caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
+   curl -si https://tts.example.com/api/voices
+   curl -si https://tts.example.com/api/admin/keys
+   curl -fsS http://127.0.0.1:9180/metrics | promtool check metrics
+   ```
+
+### Prometheus scraping
+
+Thêm job này vào `scrape_configs` trong `/etc/prometheus/prometheus.yml`.
+[Metrics của Caddy](https://caddyserver.com/docs/caddyfile/directives/metrics)
+cho biết lưu lượng HTTP qua proxy. Để đo hàng đợi và hoạt động bên trong
+TTS cần endpoint riêng của ứng dụng.
+
+```yaml
+scrape_configs:
+  - job_name: vieneu-proxy
+    scrape_interval: 15s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["127.0.0.1:9180"]
+```
+
+**Chỉ bật job dưới đây khi máy chủ đã hỗ trợ `GET /api/metrics`.** Kiểm tra
+quyền truy cập theo phiên bản triển khai. Ví dụ giả định endpoint nhận
+`X-API-Key` và Prometheus hỗ trợ
+[`http_headers`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/).
+Lưu riêng giá trị khóa client giám sát trong tệp chỉ tài khoản dịch vụ đọc
+được. Chèn mục sau vào cùng danh sách `scrape_configs`.
+
+```yaml
+  - job_name: vieneu-app
+    scrape_interval: 15s
+    metrics_path: /api/metrics
+    http_headers:
+      X-API-Key:
+        files: ["/etc/prometheus/secrets/vieneu-key"]
+    static_configs:
+      - targets: ["127.0.0.1:8765"]
+```
+
+```bash
+promtool check config /etc/prometheus/prometheus.yml && sudo systemctl reload prometheus
+```
+
+Kiểm tra trang **Status → Targets** của Prometheus và truy vấn
+`up{job="vieneu-proxy"}`. Giá trị `1` xác nhận thu thập thành công. Kiểm tra
+tương tự với `vieneu-app` khi đã bật. Nếu gặp `404`, kiểm tra đường dẫn và
+phiên bản máy chủ. Với `401/403`, kiểm tra khóa và quyền đọc tệp. Với `429`,
+kiểm tra hạn mức của client giám sát và tăng khoảng cách giữa các lần lấy mẫu.
