@@ -8,10 +8,13 @@ import threading
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from .auth import ClientRecord
 
 log = logging.getLogger("vieneu.app.usage")
 RETENTION_SECONDS = 90 * 86400
@@ -22,6 +25,14 @@ class Usage:
     text_chars: int = 0
     voice: str | None = None
     lang: str | None = None
+    started_at: float | None = None
+
+
+class CharacterQuotaExceeded(Exception):
+    def __init__(self, period: str, reset_at: float):
+        super().__init__("Character quota exceeded")
+        self.period = period
+        self.reset_at = reset_at
 
 
 class UsageStore:
@@ -32,6 +43,7 @@ class UsageStore:
         self._lock = threading.Lock()
         self._initialized = False
         self._next_cleanup = 0.0
+        self._pending: dict[str, dict[int, tuple[float, int]]] = {}
 
     def _connect(self) -> sqlite3.Connection:
         if not self._initialized:
@@ -53,22 +65,63 @@ class UsageStore:
             self._initialized = True
         return sqlite3.connect(self.path)
 
+    def reserve_quota(self, client: ClientRecord, usage: Usage) -> None:
+        """Count in-flight work alongside committed usage in this server process."""
+        monthly = client.monthly_char_quota
+        daily = client.daily_char_quota
+        if not usage.text_chars or (monthly is None and daily is None):
+            return
+
+        timestamp = usage.started_at if usage.started_at is not None else time.time()
+        day = datetime.fromtimestamp(timestamp, timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0,
+        )
+        month = day.replace(day=1)
+        windows = (
+            ("monthly", monthly, month, (month + timedelta(days=32)).replace(day=1)),
+            ("daily", daily, day, day + timedelta(days=1)),
+        )
+        with self._lock, closing(self._connect()) as db:
+            pending = self._pending.get(client.client_id, {})
+            for period, limit, start, end in windows:
+                if limit is None:
+                    continue
+                lower, upper = start.timestamp(), end.timestamp()
+                used = db.execute(
+                    """SELECT COALESCE(SUM(text_chars), 0) FROM usage
+                       WHERE client_id = ? AND timestamp >= ? AND timestamp < ?
+                       AND status_code BETWEEN 200 AND 299""",
+                    (client.client_id, lower, upper),
+                ).fetchone()[0]
+                reserved = sum(chars for at, chars in pending.values() if lower <= at < upper)
+                if used + reserved + usage.text_chars > limit:
+                    raise CharacterQuotaExceeded(period, upper)
+            self._pending.setdefault(client.client_id, {})[id(usage)] = (timestamp, usage.text_chars)
+
     def record(self, timestamp: float, client_id: str, endpoint: str,
                status_code: int, latency_ms: float, usage: Usage) -> None:
         # Use the final response status, including failed or interrupted streams.
         chars = usage.text_chars if 200 <= status_code < 300 else 0
-        with self._lock, closing(self._connect()) as db, db:
-            db.execute(
-                """INSERT INTO usage
-                   (timestamp, client_id, endpoint, status_code, latency_ms, text_chars, voice, lang)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (timestamp, client_id, endpoint, status_code, latency_ms,
-                 chars, usage.voice, usage.lang),
-            )
-            now = time.time()
-            if now >= self._next_cleanup:
-                db.execute("DELETE FROM usage WHERE timestamp < ?", (now - RETENTION_SECONDS,))
-                self._next_cleanup = now + 3600
+        with self._lock:
+            try:
+                with closing(self._connect()) as db, db:
+                    db.execute(
+                        """INSERT INTO usage
+                           (timestamp, client_id, endpoint, status_code, latency_ms, text_chars, voice, lang)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (timestamp, client_id, endpoint, status_code, latency_ms,
+                         chars, usage.voice, usage.lang),
+                    )
+                    now = time.time()
+                    if now >= self._next_cleanup:
+                        db.execute("DELETE FROM usage WHERE timestamp < ?", (now - RETENTION_SECONDS,))
+                        self._next_cleanup = now + 3600
+            finally:
+                pending = self._pending.get(client_id)
+                if pending is not None:
+                    pending.pop(id(usage), None)
+                    if not pending:
+                        del self._pending[client_id]
 
     def summary(self, client_id: str | None, start: float | None, end: float | None) -> dict:
         cutoff = time.time() - RETENTION_SECONDS
@@ -108,8 +161,8 @@ class UsageMiddleware:
             return
 
         state = scope.setdefault("state", {})
-        usage = state["usage"] = Usage()
         timestamp = time.time()
+        usage = state["usage"] = Usage(started_at=timestamp)
         started = time.perf_counter()
         status = 500
         complete = False
@@ -135,10 +188,15 @@ class UsageMiddleware:
         finally:
             elapsed = (time.perf_counter() - started) * 1000
             endpoint = getattr(scope.get("route"), "path", path)
-            try:
-                await asyncio.to_thread(
-                    self.store.record, timestamp, state.get("client_id", "anonymous"),
-                    endpoint, status, elapsed, usage,
-                )
-            except (OSError, sqlite3.Error):
-                log.exception("Could not record API usage")
+            await asyncio.shield(self._record(
+                timestamp, state.get("client_id", "anonymous"), endpoint, status, elapsed, usage,
+            ))
+
+    async def _record(self, timestamp: float, client_id: str, endpoint: str,
+                      status: int, elapsed: float, usage: Usage) -> None:
+        try:
+            await asyncio.to_thread(
+                self.store.record, timestamp, client_id, endpoint, status, elapsed, usage,
+            )
+        except (OSError, sqlite3.Error):
+            log.exception("Could not record API usage")

@@ -26,6 +26,7 @@ import numpy as np
 
 from .audio_formats import AudioFormat, audio_format_available, open_mono_pcm16_writer
 from .backend import SAMPLE_RATE, Runtime, pcm16
+from .metrics import METRICS
 from .text_proc import chunk_text, parse_srt_text
 
 log = logging.getLogger("vieneu.app")
@@ -274,6 +275,8 @@ def _deliver_webhook(
     connect = HTTPSConnection if target.scheme == "https" else HTTPConnection
     for attempt in range(WEBHOOK_ATTEMPTS):
         if stop.is_set():
+            if attempt:
+                METRICS.record_webhook(success=False)
             return
         try:
             with closing(connect(target.hostname, target.port, timeout=timeout)) as connection:
@@ -284,13 +287,17 @@ def _deliver_webhook(
             pass
         else:
             if 200 <= status < 300:
+                METRICS.record_webhook(success=True)
                 return
             if status not in (408, 429) and not 500 <= status < 600:
                 log.warning("Batch webhook for %s returned HTTP %d", job_id, status)
+                METRICS.record_webhook(success=False)
                 return
         if attempt + 1 < WEBHOOK_ATTEMPTS and stop.wait(0.25 * 2 ** attempt):
+            METRICS.record_webhook(success=False)
             return
     log.warning("Batch webhook for %s failed after %d attempts", job_id, WEBHOOK_ATTEMPTS)
+    METRICS.record_webhook(success=False)
 
 
 class BatchManager:
@@ -348,6 +355,7 @@ class BatchManager:
             if webhook_url and not self._webhook_slots.acquire(blocking=False):
                 raise BatchBusy("batch webhook queue is full")
             self._jobs[job.id] = job
+            METRICS.record_batch_job_transition(None, job.state)
             if release_cpu_slot is not None:
                 self._cpu_releases[job.id] = release_cpu_slot
             self._pending[job.id] = (runtime, document, voice)
@@ -369,7 +377,9 @@ class BatchManager:
             job.cancel.set()
             if job.state == "queued":
                 del self._pending[job_id]
+                previous_state = job.state
                 job.state = "cancelled"
+                METRICS.record_batch_job_transition(previous_state, job.state)
                 job.finished_at = time.monotonic()
                 self._release_cpu_slot(job_id)
                 if job.webhook_url:
@@ -398,7 +408,8 @@ class BatchManager:
                 if job.finished_at is not None and job.finished_at <= cutoff and not job.readers
             ]
             for job_id in expired:
-                del self._jobs[job_id]
+                job = self._jobs.pop(job_id)
+                METRICS.record_batch_job_transition(job.state, None)
         for job_id in expired:
             self._remove_folder(job_id)
 
@@ -464,6 +475,7 @@ class BatchManager:
                 runtime, document, voice = self._pending.pop(job_id)
                 job = self._jobs[job_id]
                 job.state = "running"
+                METRICS.record_batch_job_transition("queued", job.state)
 
             state = "ready"
             error = None
@@ -480,7 +492,9 @@ class BatchManager:
             with self._changed:
                 if job.cancel.is_set():
                     state, error = "cancelled", None
+                previous_state = job.state
                 job.state, job.error = state, error
+                METRICS.record_batch_job_transition(previous_state, job.state)
                 job.finished_at = time.monotonic()
                 self._release_cpu_slot(job_id)
             if state != "ready":
@@ -502,7 +516,9 @@ class BatchManager:
 
     def _webhook_done(self, delivery: Future[None]) -> None:
         self._webhook_slots.release()
-        if not delivery.cancelled() and delivery.exception() is not None:
+        exception = None if delivery.cancelled() else delivery.exception()
+        if exception is not None:
+            METRICS.record_webhook(success=False)
             log.error("Batch webhook delivery failed unexpectedly")
 
     def _parts(self, job: _Job, runtime: Runtime, document: Document, voice: str | dict):

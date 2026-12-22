@@ -20,13 +20,22 @@ class RateLimiter:
         self.window_seconds = window_seconds
         self._lock = threading.Lock()
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        self._next_cleanup = 0.0
 
     def check(self, client_id: str, rpm: int) -> RateLimitDecision:
         limit = max(1, int(rpm))
-        now = time.time()
-        cutoff = now - self.window_seconds
-
         with self._lock:
+            now = time.time()
+            cutoff = now - self.window_seconds
+            if now >= self._next_cleanup:
+                expired = [
+                    owner for owner, bucket in self._buckets.items()
+                    if not bucket or bucket[-1] <= cutoff
+                ]
+                for owner in expired:
+                    del self._buckets[owner]
+                self._next_cleanup = now + self.window_seconds
+
             bucket = self._buckets[client_id]
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
