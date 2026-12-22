@@ -48,6 +48,9 @@ FILES = {
 JAPANESE_VOICES = (
     {"id": "ja:jf_alpha", "label": "日本語 · Alpha (女性)", "is_custom": False, "lang": "ja"},
     {"id": "ja:jm_kumo", "label": "日本語 · Kumo (男性)", "is_custom": False, "lang": "ja"},
+    {"id": "ja:jf_gongitsune", "label": "日本語 · Gongitsune (女性)", "is_custom": False, "lang": "ja"},
+    {"id": "ja:jf_nezumi", "label": "日本語 · Nezumi (女性)", "is_custom": False, "lang": "ja"},
+    {"id": "ja:jf_tebukuro", "label": "日本語 · Tebukuro (女性)", "is_custom": False, "lang": "ja"},
 )
 VOICE_IDS = {voice["id"].split(":", 1)[1] for voice in JAPANESE_VOICES}
 SETUP_HINT = (
@@ -224,12 +227,12 @@ class JapaneseRuntime:
             self.engine = None
             self.g2p = None
 
-    def _generate(self, text: str, voice: str) -> np.ndarray:
+    def _generate(self, text: str, voice: str, speed: float = 1.0) -> np.ndarray:
         phonemes, _ = self.g2p(text)
         if not any(symbol.isalpha() for symbol in phonemes):
             raise JapaneseTextError("text has no pronounceable Japanese content")
         samples, sample_rate = self.engine.create(
-            phonemes, voice=voice, speed=1.0, is_phonemes=True
+            phonemes, voice=voice, speed=speed, is_phonemes=True
         )
         samples = np.asarray(samples, dtype=np.float32).reshape(-1)
         if not samples.size:
@@ -245,11 +248,11 @@ class JapaneseRuntime:
                 ).astype(np.float32)
         return np.clip(samples, -1.0, 1.0)
 
-    def synth(self, text: str, voice: str) -> np.ndarray:
+    def synth(self, text: str, voice: str, speed: float = 1.0) -> np.ndarray:
         with self._cpu_lock:
-            return self._generate(text, voice)
+            return self._generate(text, voice, speed=speed)
 
-    def iter_audio(self, text: str, voice: str, cancel: threading.Event):
+    def iter_audio(self, text: str, voice: str, cancel: threading.Event, speed: float = 1.0):
         """Render one sentence at a time, releasing the CPU before every yield."""
         generated = False
         for sentence in _stream_sentences(text):
@@ -263,7 +266,7 @@ class JapaneseRuntime:
             try:
                 if cancel.is_set():
                     return
-                samples = self._generate(sentence, voice)
+                samples = self._generate(sentence, voice, speed=speed)
             finally:
                 self._cpu_lock.release()
 

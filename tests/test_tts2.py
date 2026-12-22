@@ -175,7 +175,7 @@ class JapaneseStreamTests(unittest.TestCase):
                 for i, sentence in enumerate(expected, 1):
                     self.assertEqual(len(next(chunks)), 4800)
                     self.assertEqual(generate.call_count, i)
-                    generate.assert_called_with(sentence, "jf_alpha")
+                    generate.assert_called_with(sentence, "jf_alpha", speed=1.0)
                     self.assertFalse(self.runtime._cpu_lock.locked())
                 self.assertEqual(list(chunks), [])
 
@@ -186,7 +186,7 @@ class JapaneseStreamTests(unittest.TestCase):
         next(chunks)
         cancel.set()
         self.assertEqual(list(chunks), [])
-        self.runtime._generate.assert_called_once_with("一。", "jf_alpha")
+        self.runtime._generate.assert_called_once_with("一。", "jf_alpha", speed=1.0)
 
     def test_soxr_and_interpolation_fallback(self):
         self.runtime.g2p = lambda text: ("phonemes", [])

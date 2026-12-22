@@ -707,11 +707,24 @@ class SpeechRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
     voice: str | None = None
     lang: Literal["vi", "ja"] | None = None
+    speed: float = Field(default=1.0, ge=0.7, le=1.5)
     stream: bool = Field(default=True, description="Only PCM supports live streaming.")
     format: AudioFormat | None = Field(
         default=None, description="Defaults to PCM for streaming and WAV for files. "
         "Selecting wav, mp3 or ogg alone requests a file.",
     )
+class JapaneseSpeedStream:
+    """Apply playback speed to one Japanese streaming request."""
+
+    def __init__(self, runtime, speed: float):
+        self.runtime = runtime
+        self.speed = speed
+
+    def iter_audio(self, text, voice, cancel):
+        return self.runtime.iter_audio(
+            text, voice, cancel, speed=self.speed
+        )
+
 
 
 class RenameVoiceRequest(BaseModel):
@@ -986,9 +999,12 @@ def speech(req: SpeechRequest, request: Request = None):
             raise HTTPException(400, "text has no pronounceable Japanese content")
         runtime = _japanese_runtime()
         if stream:
-            return _JapanesePcmResponse(Stream(runtime, text, reference))
+            speed_runtime = JapaneseSpeedStream(runtime, req.speed)
+            return _JapanesePcmResponse(
+                Stream(speed_runtime, text, reference)
+            )
         try:
-            audio = runtime.synth(text, reference)
+            audio = runtime.synth(text, reference, speed=req.speed)
         except JapaneseTextError as exc:
             raise HTTPException(400, str(exc)) from exc
     else:
