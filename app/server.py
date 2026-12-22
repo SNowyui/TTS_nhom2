@@ -13,10 +13,12 @@ import logging
 import math
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -33,7 +35,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
-from .auth import APIKeyStore
+from .auth import APIKeyStore, APIKeyStoreUnavailable, KeyScope, RevokedAPIKey
 from .rate_limit import RateLimiter
 from .audio_formats import AUDIO_MEDIA_TYPES, open_mono_pcm16_writer
 from .audio_formats import AudioFormat as BatchAudioFormat
@@ -73,7 +75,7 @@ from .japanese import (
     resolve_japanese_voice,
 )
 from .settings import CPU_PRECISIONS, DEFAULT_VOICE, Settings, environment_precision, read_settings, write_settings
-from .usage import UsageMiddleware, UsageStore
+from .usage import CharacterQuotaExceeded, UsageMiddleware, UsageStore
 
 log = logging.getLogger("vieneu.app")
 STATIC = Path(__file__).parent / "static"
@@ -274,6 +276,17 @@ class ServerMiddleware:
 
     _CPU_REQUESTS = {("/api/speech", "POST"), ("/api/voices", "POST")}
 
+    @staticmethod
+    def _required_scope(path: str, method: str) -> KeyScope | None:
+        if path == "/api/speech" and method == "POST":
+            return "tts"
+        if path == "/api/batch" or path.startswith("/api/batch/"):
+            return "batch"
+        if ((path == "/api/voices" and method == "POST")
+                or (path.startswith("/api/voices/") and method in {"PATCH", "DELETE"})):
+            return "voices:clone"
+        return None
+
     def __init__(
         self,
         app: ASGIApp,
@@ -335,9 +348,9 @@ class ServerMiddleware:
                         )(scope, receive, send)
                         return
 
-                    scope.setdefault("state", {})["client_id"] = (
-                        client.client_id
-                    )
+                    state = scope.setdefault("state", {})
+                    state["client_id"] = client.client_id
+                    state["client"] = client
 
                     decision = self.rate_limiter.check(
                         client.client_id, client.rate_limit_rpm
@@ -352,6 +365,16 @@ class ServerMiddleware:
                                 "code": "rate_limit_exceeded",
                             },
                             status_code=429,
+                            headers=rate_headers,
+                        )(scope, receive, send)
+                        return
+
+                    required = self._required_scope(path, method)
+                    if required is not None and required not in client.scopes:
+                        await JSONResponse(
+                            {"detail": "API key lacks the required scope",
+                             "code": "insufficient_scope", "required_scope": required},
+                            status_code=403,
                             headers=rate_headers,
                         )(scope, receive, send)
                         return
@@ -699,6 +722,21 @@ async def voice_library_error(_request, exc: VoiceLibraryError):
     return JSONResponse({"detail": str(exc)}, status_code=VOICE_ERROR_STATUS[type(exc)])
 
 
+@app.exception_handler(APIKeyStoreUnavailable)
+async def api_key_store_error(_request, exc: APIKeyStoreUnavailable):
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+@app.exception_handler(CharacterQuotaExceeded)
+async def character_quota_error(_request, exc: CharacterQuotaExceeded):
+    retry_after = max(1, math.ceil(exc.reset_at - time.time()))
+    return JSONResponse(
+        {"detail": str(exc), "code": "character_quota_exceeded", "period": exc.period},
+        status_code=429,
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 AudioFormat = Literal["wav", "mp3", "ogg", "pcm"]
 AUDIO_MIME = {**AUDIO_MEDIA_TYPES, "pcm": "audio/pcm"}
 
@@ -758,6 +796,17 @@ class CreateAPIKeyRequest(BaseModel):
     client_id: str = Field(min_length=1, max_length=128)
     project: str = "default"
     rate_limit_rpm: int | None = Field(default=None, gt=0)
+    scopes: list[KeyScope] | None = None
+    daily_char_quota: int | None = Field(default=None, ge=0, strict=True)
+    monthly_char_quota: int | None = Field(default=None, ge=0, strict=True)
+
+
+def _issued_key(raw_key: str, record: dict, *, status_code: int) -> JSONResponse:
+    return JSONResponse(
+        {"api_key": raw_key, **record},
+        status_code=status_code,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 if MODE == "server":
@@ -768,21 +817,20 @@ if MODE == "server":
                 client_id=body.client_id,
                 project=body.project,
                 rate_limit_rpm=body.rate_limit_rpm,
+                scopes=body.scopes,
+                daily_char_quota=body.daily_char_quota,
+                monthly_char_quota=body.monthly_char_quota,
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
-        return JSONResponse(
-            {"api_key": raw_key, **record},
-            status_code=201,
-            headers={"Cache-Control": "no-store"},
-        )
+        return _issued_key(raw_key, record, status_code=201)
 
     @app.get("/api/admin/keys")
     def list_api_keys():
         return {"keys": KEY_STORE.list_keys()}
 
-    @app.post("/api/admin/keys/{client_id}/revoke")
+    @app.post("/api/admin/keys/{client_id:path}/revoke")
     def revoke_api_key(client_id: str):
         record = KEY_STORE.revoke_key(client_id)
 
@@ -790,6 +838,17 @@ if MODE == "server":
             raise HTTPException(404, "Client not found")
 
         return record
+
+    @app.post("/api/admin/keys/{client_id:path}/rotate")
+    def rotate_api_key(client_id: str):
+        try:
+            rotated = KEY_STORE.rotate_key(client_id)
+        except RevokedAPIKey as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if rotated is None:
+            raise HTTPException(404, "Client not found")
+        raw_key, record = rotated
+        return _issued_key(raw_key, record, status_code=200)
 
 if MODE == "server":
     @app.get("/api/admin/usage")
@@ -952,6 +1011,20 @@ def _track_text(request: Request | None, chars: int, voice: str | None, lang: st
         usage.lang = lang
 
 
+def _reserve_text_quota(request: Request | None) -> None:
+    if request is None:
+        return
+    client = getattr(request.state, "client", None)
+    usage = getattr(request.state, "usage", None)
+    if client is None or usage is None:
+        return
+    try:
+        usage_store.reserve_quota(client, usage)
+    except (OSError, sqlite3.Error) as exc:
+        log.exception("Could not check character quota")
+        raise HTTPException(503, "Character quota unavailable") from exc
+
+
 @app.post("/api/speech", response_class=Response, responses={
     200: {"content": {mime: {"schema": {"type": "string", "format": "binary"}}
                       for mime in AUDIO_MIME.values()}},
@@ -984,6 +1057,9 @@ def speech(req: SpeechRequest, request: Request = None):
             raise HTTPException(400, "unknown Japanese voice")
         if not any(character.isalnum() for character in text):
             raise HTTPException(400, "text has no pronounceable Japanese content")
+
+    _reserve_text_quota(request)
+    if japanese:
         runtime = _japanese_runtime()
         if stream:
             return _JapanesePcmResponse(Stream(runtime, text, reference))
@@ -1082,6 +1158,7 @@ def create_batch(
         raise HTTPException(400, "unknown voice")
     document = _document(file, text)
     _track_text(request, sum(len(s.text) for s in document.segments), voice, "ja" if japanese else "vi")
+    _reserve_text_quota(request)
     if japanese:
         runtime = _japanese_runtime()
 
