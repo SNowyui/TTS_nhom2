@@ -74,6 +74,7 @@ from .japanese import (
     japanese_installed,
     resolve_japanese_voice,
 )
+from .metrics import METRICS, MetricsMiddleware
 from .settings import CPU_PRECISIONS, DEFAULT_VOICE, Settings, environment_precision, read_settings, write_settings
 from .usage import CharacterQuotaExceeded, UsageMiddleware, UsageStore
 
@@ -152,6 +153,10 @@ CORS_ORIGINS = [
     for origin in os.environ.get("VIENEU_CORS_ORIGINS", "").split(",")
     if origin.strip()
 ]
+
+
+def _valid_admin_key(supplied: bytes) -> bool:
+    return bool(ADMIN_KEY) and hmac.compare_digest(supplied, ADMIN_KEY)
 
 
 def _webhook_origin(url: AnyHttpUrl) -> tuple[str, str | None, int | None]:
@@ -264,11 +269,13 @@ class CpuQueueLimiter:
             if self._admitted >= self.capacity:
                 return None
             self._admitted += 1
+            METRICS.adjust_cpu_queue_depth(1)
         return _QueueLease(self)
 
     def _release(self) -> None:
         with self._lock:
             self._admitted -= 1
+            METRICS.adjust_cpu_queue_depth(-1)
 
 
 class ServerMiddleware:
@@ -317,10 +324,8 @@ class ServerMiddleware:
         method = scope.get("method", "")
         headers = dict(scope.get("headers", []))
         preflight = method == "OPTIONS" and b"origin" in headers and b"access-control-request-method" in headers
-        if path.startswith("/api/admin/") and not preflight:
-            if not ADMIN_KEY or not hmac.compare_digest(
-                headers.get(b"x-admin-key", b""), ADMIN_KEY
-            ):
+        if (path.startswith("/api/admin/") or path == "/api/metrics") and not preflight:
+            if not _valid_admin_key(headers.get(b"x-admin-key", b"")):
                 await JSONResponse(
                     {"detail": "Admin access denied"},
                     status_code=403,
@@ -699,14 +704,17 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Key", "X-Admin-Key", "X-Client-ID"],
     expose_headers=[
-    "X-Sample-Rate",
-    "X-Channels",
-    "X-Sample-Format",
-    "Retry-After",
-    "X-RateLimit-Remaining",
-    "X-RateLimit-Reset",
-],
+        "X-Sample-Rate",
+        "X-Channels",
+        "X-Sample-Format",
+        "X-Inference-Seconds",
+        "X-Audio-Duration",
+        "Retry-After",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+    ],
 )
+app.add_middleware(MetricsMiddleware, metrics=METRICS)
 
 VOICE_ERROR_STATUS = {
     VoiceReferenceError: 400,
@@ -859,6 +867,26 @@ if MODE == "server":
         if lower is not None and upper is not None and lower >= upper:
             raise HTTPException(400, "start must precede end")
         return usage_store.summary(client_id, lower, upper)
+
+
+@app.get("/api/metrics")
+def metrics_endpoint(request: Request):
+    headers = dict(request.scope.get("headers", []))
+    if not _valid_admin_key(headers.get(b"x-admin-key", b"")):
+        raise HTTPException(403, "Admin access denied")
+
+    wants_json = request.query_params.get("format", "").lower() == "json"
+    accept = request.headers.get("accept", "")
+    wants_json = wants_json or any(
+        item.split(";", 1)[0].strip().lower() == "application/json"
+        for item in accept.split(",")
+    )
+    if wants_json:
+        return JSONResponse(METRICS.snapshot())
+    return Response(
+        METRICS.to_prometheus(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @app.get("/api/status")
@@ -1062,21 +1090,34 @@ def speech(req: SpeechRequest, request: Request = None):
     if japanese:
         runtime = _japanese_runtime()
         if stream:
+            # Total duration is unknown before the streaming response sends headers.
             return _JapanesePcmResponse(Stream(runtime, text, reference))
+        inference_started = time.perf_counter()
         try:
             audio = runtime.synth(text, reference)
         except JapaneseTextError as exc:
             raise HTTPException(400, str(exc)) from exc
+        inference_seconds = time.perf_counter() - inference_started
     else:
         if stream:
+            # Keep true streaming; final inference time and duration are not known yet.
             return _PcmResponse(rt.open_stream(text, voice))
+        inference_started = time.perf_counter()
         audio = rt.synth(text, voice)
+        inference_seconds = time.perf_counter() - inference_started
 
     try:
-        body = encode_audio(pcm16(audio), output)
+        pcm = pcm16(audio)
+        body = encode_audio(pcm, output)
     except RuntimeError as exc:
         raise HTTPException(503, str(exc)) from exc
-    return Response(body, media_type=AUDIO_MIME[output], headers=PCM_HEADERS if output == "pcm" else None)
+    audio_bytes = len(body) - 44 if output == "wav" else len(pcm)
+    headers = {
+        **(PCM_HEADERS if output == "pcm" else {}),
+        "X-Inference-Seconds": f"{inference_seconds:.6f}",
+        "X-Audio-Duration": f"{max(0, audio_bytes) / (SAMPLE_RATE * 2):.6f}",
+    }
+    return Response(body, media_type=AUDIO_MIME[output], headers=headers)
 
 
 @upload_router.post("/api/voices", responses={413: {"description": "Audio upload is too large"}})
