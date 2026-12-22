@@ -162,25 +162,44 @@ def _write_pcm(write: Callable[[bytes], None], chunks: Iterable[bytes]) -> None:
         write(block)
 
 
-def _place_cue(pcm: BinaryIO, segment: Segment, chunks) -> None:
+def _place_cue(pcm: BinaryIO, segment: Segment, chunks) -> bool:
+    """Place audio on the SRT timeline and detect overflow."""
+
     if segment.start_ms is None or segment.end_ms is None:
         raise ValueError("SRT segment is missing start_ms or end_ms")
+
     position = max(0, segment.start_ms) * BYTES_PER_MILLISECOND
-    available = max(0, segment.end_ms) * BYTES_PER_MILLISECOND - position
+    available = max(
+        0,
+        max(0, segment.end_ms) * BYTES_PER_MILLISECOND - position
+    )
+
     for block in chunks:
-        block = block[:available]
         if not block:
-            return
+            continue
+
+        if available == 0:
+            return True
+
+        overflow = len(block) > available
+        block = block[:available]
+
         pcm.seek(position)
         previous = pcm.read(len(block))
+
         mixed = np.frombuffer(previous, dtype="<i2").astype(np.int32)
         mixed += np.frombuffer(block, dtype="<i2")
+
         pcm.seek(position)
         pcm.write(mixed.clip(-32768, 32767).astype("<i2").tobytes())
+
         position += len(block)
         available -= len(block)
-        if not available:
-            return
+
+        if overflow:
+            return True
+
+    return False
 
 
 @dataclass
@@ -191,6 +210,7 @@ class _Job:
     cancel: threading.Event = field(default_factory=threading.Event)
     state: str = "queued"
     completed: int = 0
+    overflow_cues: int = 0
     error: str | None = None
     finished_at: float | None = None
     readers: int = 0
@@ -205,11 +225,18 @@ class _Job:
 
     def snapshot(self) -> dict:
         status = {
-            "id": self.id, "state": self.state, "completed": self.completed, "total": self.total,
-            "error": self.error, "cancel_requested": self.cancel.is_set(),
+            "id": self.id,
+            "state": self.state,
+            "completed": self.completed,
+            "total": self.total,
+            "overflow_cues": self.overflow_cues,
+            "error": self.error,
+            "cancel_requested": self.cancel.is_set(),
         }
+
         if self.state == "ready":
             status["result_url"] = f"/api/batch/{self.id}/result"
+
         return status
 
 
@@ -526,7 +553,9 @@ class BatchManager:
                 with raw.open("w+b") as pcm:
                     pcm.truncate(max(segment.end_ms for segment in document.segments) * BYTES_PER_MILLISECOND)
                     for segment, chunks in parts:
-                        _place_cue(pcm, segment, chunks)
+                        if _place_cue(pcm, segment, chunks):
+                            with self._changed:
+                                job.overflow_cues += 1
                     pcm.seek(0)
                     with open_mono_pcm16_writer(result, job.audio_format, SAMPLE_RATE) as write:
                         while block := pcm.read(COPY_BYTES):
