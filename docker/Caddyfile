@@ -1,0 +1,10 @@
+{$VIENEU_TLS_HOST:localhost} {
+	reverse_proxy vieneu-tts:8765 {
+		flush_interval 100ms
+
+		transport http {
+			dial_timeout 10s
+			response_header_timeout 10m
+		}
+	}
+}
