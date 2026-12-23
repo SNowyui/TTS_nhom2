@@ -677,3 +677,14 @@ export async function fetchAdminUsage(adminKey) {
     adminKey
   );
 }
+
+// Rotate API key
+export async function rotateAdminKey(adminKey, clientId) {
+  return adminFetch(
+    `/api/admin/keys/${encodeURIComponent(clientId)}/rotate`,
+    adminKey,
+    {
+      method: 'POST',
+    }
+  );
+}
