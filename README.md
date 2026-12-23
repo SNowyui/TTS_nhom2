@@ -167,44 +167,248 @@ reloaded tab or a dropped connection behaves the same way.
 timestamp. Chromium browsers open a native Save-As dialog so the folder is
 selectable; others fall back to a download with that name.
 
+
 ## Server mode with Docker
 
-The CPU image runs the same API in server mode, downloads model files into a
-persistent Hugging Face cache on first start, and stores cloned voices in a
-separate persistent data volume.
+The CPU Docker image runs VieNeu-TTS in server mode. Model files are
+cached in a persistent Hugging Face volume, while runtime data and
+cloned voices are stored in a persistent data directory.
+
+### 1. Standard Docker deployment
+
+Run the CPU server with PowerShell:
 
 ```powershell
-$env:VIENEU_API_KEY = "replace-with-a-long-random-key"
-$env:VIENEU_CORS_ORIGINS = "https://your-frontend.example"
+if (-not $env:VIENEU_API_KEY) {
+    $env:VIENEU_API_KEY = python -c "import secrets; print(secrets.token_urlsafe(32))"
+}
+
+if (-not $env:VIENEU_ADMIN_KEY) {
+    $env:VIENEU_ADMIN_KEY = python -c "import secrets; print(secrets.token_urlsafe(32))"
+}
+
+$env:VIENEU_DEFAULT_RPM = "60"
 $env:VIENEU_CPU_QUEUE_SIZE = "4"
-docker compose -f docker/docker-compose.yml up --build -d
+
+docker compose -f docker/docker-compose.yml up -d --build
 ```
 
-Setting `VIENEU_API_KEY` enables request authentication; omit it for a trusted
-local network. Without a key, anyone who can reach the published port can use
-the API, so do not expose it to the public internet. Use a TLS reverse proxy
-and a key for public deployments. The container listens on port `8765` and
-maps it to the same host port by default. Set `PORT` to change the host port.
+Open `http://localhost:8765` to use the web interface.
 
-In source deployments, set `VIENEU_MODE=server` to enable server behavior.
+The backend is bound to `127.0.0.1` by default and is accessible only
+from the Docker host. Set `PORT` to change the published backend port.
+
+### 2. Production profile with HTTPS
+
+The `prod` profile starts Caddy as a reverse proxy in front of the
+VieNeu-TTS backend.
+
+```powershell
+docker compose -f docker/docker-compose.yml --profile prod up -d --build
+```
+
+Open `https://localhost` to access the application through Caddy.
+
+Caddy automatically redirects HTTP requests to HTTPS and waits for
+the backend health check before starting through Docker Compose.
+The reverse proxy is configured to support long-running synthesis
+requests and streaming audio responses.
+
+By default, both the backend and reverse proxy are bound to loopback
+interfaces for local testing.
+
+### 3. Environment variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `8765` | Published backend port |
+| `VIENEU_API_KEY` | Empty | Legacy client API key |
+| `VIENEU_ADMIN_KEY` | Empty | Administrator authentication key |
+| `VIENEU_DEFAULT_RPM` | `60` | Default per-client request limit |
+| `VIENEU_CPU_QUEUE_SIZE` | `4` | Maximum waiting CPU requests |
+| `VIENEU_CORS_ORIGINS` | Empty | Allowed browser origins |
+| `VIENEU_TLS_HOST` | `localhost` | HTTPS hostname used by Caddy |
+| `VIENEU_PROXY_BIND` | `127.0.0.1` | Host address for the reverse proxy |
+| `HTTP_PORT` | `80` | Published HTTP port |
+| `HTTPS_PORT` | `443` | Published HTTPS port |
+| `VIENEU_WEBHOOK_ORIGINS` | Empty | Allowed webhook origins |
+| `VIENEU_WEBHOOK_TIMEOUT` | `5` | Webhook timeout in seconds |
+
+Environment variables can also be stored in a private `.env` file
+at the repository root.
+
+When using this file, start Compose explicitly with:
+
+```powershell
+docker compose --env-file .env -f docker/docker-compose.yml --profile prod up -d
+```
+
+Keep existing administrator and client keys when recreating containers.
+Never commit real credentials or private environment files to Git.
+
+### 4. API authentication and rate limiting
+
 Server mode supports per-client API keys and the legacy
 `VIENEU_API_KEY` configuration.
 
-Configure `VIENEU_ADMIN_KEY` to enable API key management.
-Clients authenticate using `X-API-Key`, while administrator
-endpoints require `X-Admin-Key`.
+Configure `VIENEU_ADMIN_KEY` to enable administrator endpoints
+and API key management.
 
-`VIENEU_DEFAULT_RPM` sets the default per-client rate limit
-(default: 60 requests per minute). Invalid or revoked client keys
-return HTTP 401. Rate limits and CPU queue overload return HTTP 429.
+- Client requests use the `X-API-Key` header.
+- Administrator requests use the `X-Admin-Key` header.
+- Invalid or revoked client keys return HTTP 401.
+- Unauthorized administrator requests return HTTP 403.
+- Rate limits and CPU queue overload return HTTP 429.
 
 The `/api/health` endpoint and CORS preflight requests do not
-require authentication. Set
-`VIENEU_CORS_ORIGINS` to a comma-separated allowlist of browser origins; it is
-empty by default. `VIENEU_CPU_QUEUE_SIZE` defaults to `4` waiting CPU requests,
-in addition to one request being processed. When full, synthesis and voice
-cloning requests receive `429 Too Many Requests` with `Retry-After: 1`.
-Desktop mode is unchanged, and the CPU queue limit does not apply to CUDA.
+require authentication.
+
+The CPU queue supports four waiting requests by default, in
+addition to one active request. When the queue is full, synthesis
+and voice cloning requests return HTTP 429 with `Retry-After: 1`.
+
+Desktop mode is unchanged, and the CPU queue limit does not
+apply to CUDA.
+
+### 5. Local HTTPS verification
+
+For localhost deployments, Caddy uses an internal certificate
+authority. The client must trust the corresponding root certificate.
+
+Export the local root certificate:
+
+```powershell
+$ca = Join-Path $env:TEMP "vieneu-caddy-root.crt"
+
+docker compose -f docker/docker-compose.yml --profile prod cp caddy:/data/caddy/pki/authorities/local/root.crt $ca
+```
+
+Verify the HTTP-to-HTTPS redirect:
+
+```powershell
+curl.exe -4 -I http://localhost
+```
+
+Verify the HTTPS health endpoint on Windows:
+
+```powershell
+curl.exe -4 --ssl-revoke-best-effort --cacert "$ca" https://localhost/api/health
+```
+
+Expected response:
+
+```json
+{"ok":true,"state":"ready","mode":"server"}
+```
+
+The `--ssl-revoke-best-effort` option is intended here for local
+certificate testing with Windows Schannel. Do not disable TLS
+certificate verification.
+
+### 6. Metrics verification
+
+The Prometheus metrics endpoint is available at `/api/metrics`
+and requires administrator authentication.
+
+Without an administrator key, the request must return HTTP 403:
+
+```powershell
+curl.exe -4 --ssl-revoke-best-effort --cacert "$ca" -i https://localhost/api/metrics
+```
+
+With the administrator key configured in the current PowerShell
+session, verify metrics using:
+
+```powershell
+curl.exe -4 --ssl-revoke-best-effort --cacert "$ca" -H "X-Admin-Key: $env:VIENEU_ADMIN_KEY" https://localhost/api/metrics
+```
+
+A successful authenticated request returns HTTP 200 and
+Prometheus-compatible metrics.
+
+### 7. Audio formats and image optimization
+
+The CPU Docker image uses SoundFile and libsndfile to encode
+WAV, MP3 and OGG audio without installing FFmpeg.
+
+The image build checks Python dependencies and validates MP3
+and OGG encoding support.
+
+The following functionality has been verified locally:
+
+- WAV, MP3 and OGG encoding at 24 kHz and 48 kHz.
+- Audio generation through HTTPS.
+- Live PCM streaming through Caddy.
+- Administrator-protected Prometheus metrics.
+- Automatic HTTP-to-HTTPS redirection.
+
+The CPU image disk usage was reduced from approximately
+2.51 GB to 1.89 GB in local Docker Desktop measurements.
+
+FFmpeg remains installed in the GPU Dockerfile. GPU deployment
+requires compatible NVIDIA hardware and CUDA support in Docker.
+
+### 8. Persistent data
+
+The deployment uses the following persistent storage:
+
+| Storage | Purpose |
+| --- | --- |
+| `../data` | Runtime data and cloned voices |
+| `vieneu-models` | Hugging Face model cache |
+| `caddy-data` | TLS certificates and certificate authority data |
+| `caddy-config` | Persistent Caddy configuration |
+
+Do not remove these volumes unless their data is no longer needed.
+Keep Caddy's private certificate authority keys secure.
+
+### 9. Deployment beyond localhost
+
+For public HTTPS deployment, configure `VIENEU_TLS_HOST` with
+a real domain name and `VIENEU_PROXY_BIND` with the appropriate
+public-facing interface.
+
+The domain must resolve to the deployment server, and the
+standard HTTP and HTTPS ports must be reachable for the default
+Caddy certificate issuance configuration.
+
+Enable client authentication and administrator authentication
+before exposing the service to untrusted networks.
+
+Keep the backend port restricted to loopback access so external
+clients use the HTTPS reverse proxy.
+
+Public-domain certificate issuance and GPU deployment require
+separate environment-specific verification.
+
+### 10. Container management
+
+Check service status:
+
+```powershell
+docker compose -f docker/docker-compose.yml --profile prod ps
+```
+
+View service logs:
+
+```powershell
+docker compose -f docker/docker-compose.yml --profile prod logs --tail 100
+```
+
+Stop the deployment without deleting persistent volumes:
+
+```powershell
+docker compose -f docker/docker-compose.yml --profile prod down
+```
+
+Start the deployment again:
+
+```powershell
+docker compose -f docker/docker-compose.yml --profile prod up -d
+```
+
+Ensure the required environment variables are available before
+recreating or starting the deployment.
 
 ## Wrapping it in a desktop shell
 
@@ -245,33 +449,9 @@ ONNX Runtime reject the external-data file.
   cloning is a headline feature.
 - Long text is chunked internally (256 chars); there is no document/SRT import
   yet — the upstream Gradio app has one if you need the reference.
+
 ## Docker Microservice
 
-Run the CPU server with PowerShell:
-
-```powershell
-$env:VIENEU_ADMIN_KEY = python -c "import secrets; print(secrets.token_urlsafe(32))"
-$env:VIENEU_DEFAULT_RPM = "60"
-
-docker compose -f docker/docker-compose.yml up -d --build
-```
-
-Open http://localhost:8765 and navigate to Settings to manage
-client API keys and view usage statistics.
-
-The administrator can create, list and revoke API keys,
-with a separate request-per-minute limit for each client.
-
-The server supports live PCM streaming and WAV, MP3 and OGG
-file generation. FFmpeg is included in both Dockerfiles.
-
-Model caches and runtime data are persisted through Docker
-volumes and bind mounts. Do not remove volumes unless their
-data is no longer needed.
-
-GPU deployment requires a compatible NVIDIA GPU and CUDA
-support in Docker. CPU deployment does not require CUDA.
-
-Keep administrator and client API keys private. Do not commit
-secrets to Git. Use HTTPS when exposing the service to untrusted
-networks.
+See [Server mode with Docker](#server-mode-with-docker)
+for CPU deployment, HTTPS configuration, API authentication,
+persistent storage, audio format support and operational commands.

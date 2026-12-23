@@ -1,11 +1,10 @@
-
 FROM python:3.11-slim
 
 # Thư mục làm việc bên trong container
 WORKDIR /app
 
-# Cài các thư viện hệ thống cần thiết
-RUN apt-get update && apt-get install -y \
+# Cài đặt thư viện hệ thống
+RUN apt-get update && apt-get install -y --no-install-recommends \
     gosu \
     libgomp1 \
     libsndfile1 \
@@ -14,14 +13,13 @@ RUN apt-get update && apt-get install -y \
 # Sao chép danh sách thư viện
 COPY requirements.txt .
 
-# Cài thư viện Python
+# Cài đặt và kiểm tra thư viện Python
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r requirements.txt \
-    && pip check
-# Install FFmpeg for MP3 and OGG audio encoding
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && pip check \
+    && python -c "import soundfile as sf; assert sf.check_format('MP3', 'MPEG_LAYER_III'); assert sf.check_format('OGG', 'VORBIS')"
+
+# Sao chép mã nguồn ứng dụng
 COPY app/ app/
 COPY run.py .
 COPY docker/entrypoint.sh /usr/local/bin/vieneu-entrypoint
@@ -35,7 +33,7 @@ ENV VIENEU_MODE=server
 ENV VIENEU_DATA_DIR=/app/data
 ENV HOME=/home/vieneu
 
-# Tạo thư mục lưu dữ liệu
+# Tạo người dùng và thư mục lưu dữ liệu
 RUN groupadd --gid 10001 vieneu \
     && useradd --uid 10001 --gid vieneu --create-home vieneu \
     && sed -i 's/\r$//' /usr/local/bin/vieneu-entrypoint \
@@ -44,7 +42,11 @@ RUN groupadd --gid 10001 vieneu \
 
 # Mở cổng ứng dụng
 EXPOSE 8765
+
+# Chạy bằng người dùng không có quyền root
 USER vieneu
+
+# Kiểm tra trạng thái hoạt động của dịch vụ
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
     CMD ["python", "-c", "import json,sys,urllib.request; sys.exit(not json.load(urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=3))['ok'])"]
 
