@@ -28,6 +28,45 @@ class JapaneseRuntimeTests(unittest.TestCase):
         self.runtime.engine = FakeKokoro()
         self.runtime.g2p = lambda text: ("phonemes", [])
 
+    def test_japanese_custom_speed(self):
+        for speed in (0.7, 1.5):
+            with self.subTest(speed=speed):
+                engine = MagicMock()
+                engine.create.return_value = (
+                    np.zeros(2400, dtype=np.float32),
+                    24000,
+                )
+                self.runtime.engine = engine
+
+                self.runtime.synth(
+                    "こんにちは",
+                    "jf_alpha",
+                    speed=speed,
+                )
+
+                engine.create.assert_called_once_with(
+                    "phonemes",
+                    voice="jf_alpha",
+                    speed=speed,
+                    is_phonemes=True,
+                )
+
+    def test_vietnamese_rejects_custom_speed(self):
+        with patch.object(server, "_ready", return_value=self.vietnamese):
+            for speed in (0.7, 1.5):
+                with self.subTest(speed=speed):
+                    req = server.SpeechRequest(
+                        text="Xin chào Việt Nam",
+                        lang="vi",
+                        speed=speed,
+                    )
+
+                    with self.assertRaises(HTTPException) as error:
+                        server.speech(req)
+
+                    self.assertEqual(error.exception.status_code, 400)
+                    self.assertIn("Speed", error.exception.detail)
+
     def test_japanese_voice_prefix_resolves_only_supported_presets(self):
         self.assertEqual(self.runtime.resolve_voice("ja:jf_alpha"), "jf_alpha")
         self.assertEqual(self.runtime.resolve_voice("ja:jm_kumo"), "jm_kumo")

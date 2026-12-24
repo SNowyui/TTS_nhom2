@@ -30,6 +30,74 @@ class BatchCancellationTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail(f"Batch did not reach {expected}: {self.batches.status(job_id)}")
 
+    def test_srt_without_overflow(self):
+        document = Document(
+            "srt",
+            [
+                Segment(
+                    1,
+                    "Xin chào.",
+                    start_ms=0,
+                    end_ms=1000,
+                )
+            ],
+        )
+
+        def fake_audio(text, voice, cancel):
+            yield np.zeros(4800, dtype=np.float32)
+
+        with patch.object(
+            self.runtime,
+            "iter_audio",
+            side_effect=fake_audio,
+        ):
+            job = self.batches.start(
+                self.runtime,
+                document,
+                "voice",
+                "wav",
+            )
+
+            self.wait_for_state(job["id"], "ready")
+            status = self.batches.status(job["id"])
+
+            self.assertIn("overflow_cues", status)
+            self.assertEqual(status["overflow_cues"], 0)
+
+    def test_srt_with_overflow(self):
+        document = Document(
+            "srt",
+            [
+                Segment(
+                    1,
+                    "Xin chào Việt Nam.",
+                    start_ms=0,
+                    end_ms=50,
+                )
+            ],
+        )
+
+        def fake_audio(text, voice, cancel):
+            yield np.zeros(4800, dtype=np.float32)
+
+        with patch.object(
+            self.runtime,
+            "iter_audio",
+            side_effect=fake_audio,
+        ):
+            job = self.batches.start(
+                self.runtime,
+                document,
+                "voice",
+                "wav",
+            )
+
+            self.wait_for_state(job["id"], "ready")
+            status = self.batches.status(job["id"])
+
+            self.assertIn("overflow_cues", status)
+            self.assertEqual(status["overflow_cues"], 1)
+
     def test_cancelled_waiter_leaves_the_queue_without_using_the_engine(self):
         with self.runtime._guard():
             first = self.batches.start(self.runtime, self.document, "voice", "wav")["id"]
