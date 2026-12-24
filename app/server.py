@@ -759,6 +759,8 @@ class SpeechRequest(BaseModel):
         default=None, description="Defaults to PCM for streaming and WAV for files. "
         "Selecting wav, mp3 or ogg alone requests a file.",
     )
+
+
 class JapaneseSpeedStream:
     """Apply playback speed to one Japanese streaming request."""
 
@@ -1072,6 +1074,12 @@ def speech(req: SpeechRequest, request: Request = None):
     _track_text(request, len(text), req.voice, lang)
     if not text:
         raise HTTPException(400, "empty text")
+
+    if lang == "vi" and req.speed != 1.0:
+        raise HTTPException(
+            400,
+            "Speed adjustment is only supported for Japanese."
+        )
 
     # Preserve legacy PCM streaming when both options are omitted.
     stream = req.stream if "stream" in req.model_fields_set else req.format in (None, "pcm")

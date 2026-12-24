@@ -126,6 +126,9 @@ Phản hồi mẫu.
     {"id": "Mai Anh", "label": "Mai Anh", "is_custom": false, "lang": "vi"},
     {"id": "ja:jf_alpha", "label": "日本語 · Alpha (女性)", "is_custom": false, "lang": "ja"},
     {"id": "ja:jm_kumo", "label": "日本語 · Kumo (男性)", "is_custom": false, "lang": "ja"},
+    {"id": "ja:jf_gongitsune", "label": "日本語 · Gongitsune (女性)", "is_custom": false, "lang": "ja"},
+    {"id": "ja:jf_nezumi", "label": "日本語 · Nezumi (女性)", "is_custom": false, "lang": "ja"},
+    {"id": "ja:jf_tebukuro", "label": "日本語 · Tebukuro (女性)", "is_custom": false, "lang": "ja"},
     {"id": "Giọng của tôi", "label": "Giọng của tôi", "is_custom": true, "lang": "vi"}
   ]
 }
@@ -149,13 +152,54 @@ Nếu `user_voices.json` bị hỏng, sai cấu trúc hoặc không đọc đư�
 
 ## Tổng hợp giọng nói
 
-`POST /api/speech` nhận JSON. Chọn giọng Nhật bằng ID `ja:jf_alpha` hoặc
-`ja:jm_kumo`; cũng có thể truyền `lang:"ja"` để dùng giọng Nhật mặc định.
-Nếu bỏ qua `lang`, ngôn ngữ được suy ra từ prefix của `voice`, còn request cũ
-không có prefix tiếp tục chạy tiếng Việt.
+`POST /api/speech` nhận JSON. Hệ thống hỗ trợ 5 giọng đọc tiếng Nhật.
+Có thể truyền `lang:"ja"` để sử dụng giọng Nhật mặc định.
+Nếu bỏ qua `lang`, ngôn ngữ được suy ra từ tiền tố của `voice`.
+Yêu cầu không có tiền tố tiếng Nhật tiếp tục sử dụng tiếng Việt.
+
+### Danh sách giọng đọc tiếng Nhật
+
+| Voice ID | Tên giọng | Giới tính |
+|---|---|---|
+| `ja:jf_alpha` | Alpha | Nữ |
+| `ja:jm_kumo` | Kumo | Nam |
+| `ja:jf_gongitsune` | Gongitsune | Nữ |
+| `ja:jf_nezumi` | Nezumi | Nữ |
+| `ja:jf_tebukuro` | Tebukuro | Nữ |
+
+### Điều chỉnh tốc độ đọc (Speed)
+
+Tham số `speed` cho phép điều chỉnh tốc độ tổng hợp giọng nói tiếng Nhật
+thông qua Kokoro ONNX.
+
+| Thuộc tính | Giá trị |
+|---|---|
+| Tên tham số | `speed` |
+| Kiểu dữ liệu | `float` |
+| Giá trị mặc định | `1.0` |
+| Giá trị tối thiểu | `0.7` |
+| Giá trị tối đa | `1.5` |
+| Bắt buộc | Không |
+| Ngôn ngữ hỗ trợ điều chỉnh | Tiếng Nhật (`ja`) |
+
+- `speed = 0.7` đọc chậm hơn bình thường.
+- `speed = 1.0` đọc với tốc độ mặc định.
+- `speed = 1.5` đọc nhanh hơn bình thường.
+- Hỗ trợ cả Streaming PCM và xuất tệp âm thanh.
+- Nếu không truyền `speed`, hệ thống sử dụng giá trị `1.0`.
+- Giá trị ngoài khoảng `[0.7, 1.5]` trả về HTTP `422`.
+- Với tiếng Việt, giá trị hợp lệ khác `1.0` trả về HTTP `400`.
+
+Ví dụ yêu cầu tổng hợp giọng nói tiếng Nhật:
 
 ```json
-{"text": "こんにちは。", "voice": "ja:jf_alpha", "lang": "ja", "stream": true}
+{
+  "text": "こんにちは。",
+  "voice": "ja:jf_alpha",
+  "lang": "ja",
+  "speed": 1.2,
+  "stream": true
+}
 ```
 
 `text` bắt buộc và dài 1–3000 ký tự. Nội dung chỉ gồm khoảng trắng trả `400`. Khi bỏ qua `voice`, ứng dụng dùng `default_voice` hoặc giọng Nhật mặc định, tùy ngôn ngữ. `format` nhận `wav`, `mp3`, `ogg` hoặc `pcm`.
@@ -211,11 +255,53 @@ CORS cho phép các origin trong `VIENEU_CORS_ORIGINS`. Trình duyệt có thể
 | --- | --- |
 | `POST /api/batch/preview` | Multipart với `file` (`.txt`, `.srt`, `.docx`) hoặc `text` (văn bản dán). Trả `200` với `format` và mảng `segments`. Có thể preview trong khi model đang tải. |
 | `POST /api/batch` | Cùng trường `file` hoặc `text` như preview. Nhận `voice`, `output` (`wav` cho một tệp hoặc `zip` cho một tệp mỗi đoạn), `format` (`wav`, `mp3` hoặc `ogg`), `webhook_url` và `webhook_secret` tùy chọn. `output` và `format` mặc định là `wav`. Trả `202` với trạng thái tác vụ. |
-| `GET /api/batch/{id}` | Trả `id`, `state`, `completed`, `total`, `cancel_requested` và `error`. Trạng thái gồm `queued`, `running`, `ready`, `cancelled` và `error`. Khi `ready`, trả thêm `result_url`. |
+| `GET /api/batch/{id}` | Trả `id`, `state`, `completed`, `total`, `cancel_requested`, `overflow_cues` và `error`. Trạng thái gồm `queued`, `running`, `ready`, `cancelled` và `error`. Khi `ready`, trả thêm `result_url`. |
 | `GET /api/batch/{id}/result` | Trả tệp tải xuống với MIME `audio/wav`, `audio/mpeg`, `audio/ogg` hoặc `application/zip`. Tác vụ chưa có kết quả trả `409`. |
 | `DELETE /api/batch/{id}` | Nhận yêu cầu hủy và trả `202` với trạng thái tác vụ. Kiểm tra lại `GET /api/batch/{id}` để xác nhận `cancelled`. Tác vụ đã ở `ready` hoặc `error` trả `409`. |
 
 ID chưa tồn tại hoặc đã hết hạn trả `404`. Upload file quá 10 MiB trả `413`. Batch có một worker và giới hạn job đang hoạt động bằng `VIENEU_CPU_QUEUE_SIZE + 1`. Batch dùng cùng khóa CPU với tổng hợp và nhân bản giọng. Khi hàng đợi job hoặc hàng đợi webhook đầy, API có thể trả `429` với `detail` lần lượt là `batch queue is full` hoặc `batch webhook queue is full`. Hủy dừng sau khung inference đang chạy, hoặc dừng ngay khi job đang chờ khóa. Kết quả và bản ghi hết hạn sau một giờ kể từ khi job kết thúc. File đang được tải giữ đến khi tải xong. Kết quả được lưu tạm trong `DATA/batch`.
+
+### Cảnh báo tràn thời lượng phụ đề SRT (overflow_cues)
+
+Khi tổng hợp giọng nói từ tệp phụ đề SRT thành một tệp âm thanh,
+hệ thống kiểm tra thời lượng âm thanh của từng mục phụ đề (cue)
+so với khoảng thời gian được khai báo trong tệp SRT.
+
+Nếu âm thanh được tạo dài hơn thời lượng cho phép, hệ thống sẽ:
+
+- Cắt phần âm thanh vượt quá thời gian kết thúc của cue.
+- Giữ nguyên mốc thời gian của phụ đề.
+- Tăng bộ đếm `overflow_cues` thêm 1 cho mỗi cue bị tràn.
+- Tiếp tục xử lý các cue tiếp theo.
+
+| Thuộc tính | Giá trị |
+|---|---|
+| Tên trường | `overflow_cues` |
+| Kiểu dữ liệu | `integer` |
+| Giá trị mặc định | `0` |
+| Giá trị nhỏ nhất | `0` |
+| API trả về | `GET /api/batch/{id}` |
+
+- `overflow_cues = 0` nghĩa là chưa phát hiện cue bị tràn.
+- `overflow_cues > 0` cho biết số lượng cue bị tràn thời lượng.
+- Bộ đếm áp dụng khi ghép SRT thành một tệp WAV, MP3 hoặc OGG.
+- Khi xuất ZIP, từng cue được lưu riêng nên bộ đếm giữ giá trị `0`.
+- Cảnh báo tràn thời lượng không làm tác vụ chuyển sang trạng thái lỗi.
+
+Ví dụ một phần phản hồi khi có 2 cue bị tràn trong 10 cue:
+
+```json
+{
+  "id": "example-batch-id",
+  "state": "ready",
+  "completed": 10,
+  "total": 10,
+  "cancel_requested": false,
+  "overflow_cues": 2,
+  "error": null,
+  "result_url": "/api/batch/example-batch-id/result"
+}
+```
 
 ### Webhook khi batch kết thúc
 
