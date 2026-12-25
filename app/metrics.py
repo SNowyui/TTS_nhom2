@@ -9,6 +9,8 @@ from collections import Counter
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+MAX_CLIENT_IDS = 1000
+
 
 def _escape_label(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
@@ -21,6 +23,7 @@ def _sample(value: int | float) -> str:
 class Metrics:
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._client_ids: set[str] = set()
         self._requests: Counter[tuple[str, int, str]] = Counter()
         self._requests_429: Counter[tuple[str, str]] = Counter()
         self._latency: dict[str, list[float | int]] = {}
@@ -34,6 +37,11 @@ class Metrics:
         self, endpoint: str, status_code: int, client_id: str, latency_seconds: float,
     ) -> None:
         with self._lock:
+            if client_id not in self._client_ids:
+                if len(self._client_ids) >= MAX_CLIENT_IDS:
+                    client_id = "other"
+                else:
+                    self._client_ids.add(client_id)
             self._requests[(endpoint, status_code, client_id)] += 1
             if status_code == 429:
                 self._requests_429[(endpoint, client_id)] += 1

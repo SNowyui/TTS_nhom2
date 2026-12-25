@@ -54,6 +54,7 @@ Gửi `X-Admin-Key` cho các thao tác dưới đây. Key quản trị lấy t�
 
 | Endpoint | Yêu cầu và phản hồi |
 | --- | --- |
+| `GET /api/metrics` | Trả metrics dạng Prometheus text; dùng `?format=json` hoặc `Accept: application/json` để nhận JSON. Giới hạn tối đa 1.000 `client_id` riêng biệt; client vượt ngưỡng được gộp thành `other`. |
 | `POST /api/admin/keys` | JSON gồm `client_id` và các trường tùy chọn `project` (mặc định `default`), `rate_limit_rpm`, `scopes`, `daily_char_quota`, `monthly_char_quota`. Trả `201` với `api_key` và thông tin client, kèm `Cache-Control: no-store`. |
 | `GET /api/admin/keys` | Trả `200` với `{"keys": [...]}`. Mỗi mục gồm `client_id`, `project`, `status`, `rate_limit_rpm`, `created_at`, `scopes`, `daily_char_quota` và `monthly_char_quota`. |
 | `POST /api/admin/keys/{client_id}/rotate` | Gửi yêu cầu không có body. Trả `200` với `api_key` mới và thông tin client, kèm `Cache-Control: no-store`. Client chưa có trong kho trả `404`. Client đã bị thu hồi trả `409`. |
@@ -170,6 +171,7 @@ Yêu cầu hợp lệ đầu tiên tới `/api/speech` hoặc `/api/batch` dùng
 | `ogg` | `400` | Tệp OGG `audio/ogg` |
 
 Khi bỏ qua `stream`, yêu cầu tự chọn stream nếu thiếu `format` hoặc dùng `pcm`. Các định dạng `wav`, `mp3` và `ogg` tự chọn xuất tệp cho trường hợp bỏ qua `stream`. Âm thanh đầu ra mono 48 kHz. Phản hồi PCM dùng signed 16-bit little-endian và có `X-Sample-Rate: 48000`, `X-Channels: 1`, `X-Sample-Format: s16le`. Ghép byte lẻ ở cuối một chunk mạng với chunk kế tiếp. Hủy request để dừng stream. Khi bộ mã hóa âm thanh không thực hiện được yêu cầu, API trả `503`.
+Phản hồi tổng hợp không streaming bao gồm `X-Inference-Seconds` (thời gian inference, giây) và `X-Audio-Duration` (thời lượng âm thanh, giây). Hai header này không có trên PCM stream vì các giá trị cuối chưa được biết khi gửi header.
 
 Ví dụ Python xuất MP3.
 

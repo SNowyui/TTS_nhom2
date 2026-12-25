@@ -881,25 +881,20 @@ if MODE == "server":
             raise HTTPException(400, "start must precede end")
         return usage_store.summary(client_id, lower, upper)
 
-
-@app.get("/api/metrics")
-def metrics_endpoint(request: Request):
-    headers = dict(request.scope.get("headers", []))
-    if not _valid_admin_key(headers.get(b"x-admin-key", b"")):
-        raise HTTPException(403, "Admin access denied")
-
-    wants_json = request.query_params.get("format", "").lower() == "json"
-    accept = request.headers.get("accept", "")
-    wants_json = wants_json or any(
-        item.split(";", 1)[0].strip().lower() == "application/json"
-        for item in accept.split(",")
-    )
-    if wants_json:
-        return JSONResponse(METRICS.snapshot())
-    return Response(
-        METRICS.to_prometheus(),
-        media_type="text/plain; version=0.0.4; charset=utf-8",
-    )
+    @app.get("/api/metrics")
+    def metrics_endpoint(request: Request):
+        wants_json = request.query_params.get("format", "").lower() == "json"
+        accept = request.headers.get("accept", "")
+        wants_json = wants_json or any(
+            item.split(";", 1)[0].strip().lower() == "application/json"
+            for item in accept.split(",")
+        )
+        if wants_json:
+            return JSONResponse(METRICS.snapshot())
+        return Response(
+            METRICS.to_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
 
 @app.get("/api/status")
