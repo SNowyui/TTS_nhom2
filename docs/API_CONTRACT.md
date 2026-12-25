@@ -103,6 +103,41 @@ Key hợp lệ thiếu quyền nhận `403`. Ví dụ khi gọi Speech với key
 
 Speech và Batch dùng chung quota theo `client_id`. Speech tính độ dài văn bản sau khi cắt khoảng trắng đầu cuối và ghi nhận khi phản hồi `2xx` hoàn tất. Batch tính tổng độ dài các đoạn đã phân tích và ghi nhận khi tạo job trả `202`. Kỳ quota được xác định theo thời điểm bắt đầu yêu cầu. Các lượt đang xử lý được giữ trước quota trong cùng tiến trình server. Xem [Lỗi chung](#lỗi-chung) để phân biệt phản hồi vượt quota với các mã `429` khác.
 
+## Giám sát máy chủ
+
+`GET /api/metrics` chỉ có trong chế độ `server`. Dùng `X-Admin-Key` kể cả khi
+client đã có đủ ba quyền. Chỉ gửi `X-API-Key` sẽ nhận `403`. Chế độ desktop
+trả `404`. Xem [cách cấu hình Prometheus](../README.md#prometheus-scraping).
+
+- Mặc định trả `200` và văn bản Prometheus `text/plain; version=0.0.4`.
+- Dùng `?format=json` hoặc `Accept: application/json` để đọc cùng số liệu bằng JSON.
+- Các bộ đếm trong bộ nhớ bắt đầu lại khi tiến trình khởi động lại. Việc đọc
+  metrics không tự tăng bộ đếm HTTP của metrics. Dùng `/api/admin/usage` khi
+  cần thống kê ký tự theo khoảng thời gian từ SQLite.
+
+| Trường JSON | Dữ liệu Prometheus | Cách đọc |
+| --- | --- | --- |
+| `requests` | `http_requests_total` | Số phản hồi theo `endpoint`, `status_code` và `client_id`. Nhãn endpoint là đường dẫn, không phân biệt GET và POST cùng đường dẫn. |
+| `requests_429` | `http_requests_429_total` | Số phản hồi 429 theo `endpoint` và `client_id`. Các lượt này đã nằm trong `requests`. Xem [lỗi chung](#lỗi-chung) để phân biệt nguyên nhân. |
+| `latency_by_endpoint` | `http_request_latency_seconds_avg`, `http_request_latency_seconds_sum`, `http_request_latency_seconds_count` | Thời gian trung bình, tổng số giây và số lượt đo theo đường dẫn. Với PCM stream, thời gian tính đến khi kết thúc hoặc ngắt kết nối. |
+| `cpu_queue_depth` | `cpu_queue_depth` | Số suất CPU đã cấp, gồm tác vụ đang chạy và đang chờ. Khi không còn tác vụ, giá trị phải về 0. |
+| `batch_jobs_by_status` | `batch_jobs_by_status{status="running"}` và các trạng thái khác | Số job hiện có ở mỗi trạng thái. Job đã hủy vẫn được đếm ở `cancelled` trong thời gian lưu kết quả. |
+| `webhooks_total` | `webhooks_total{outcome="success"}` hoặc `outcome="failure"` | Số lần giao webhook theo kết quả cuối cùng. |
+
+### Xoay khóa và hủy khi đang tải
+
+Một luồng PCM đã xác thực tiếp tục phát khi xoay khóa. Các yêu cầu mới
+phải dùng khóa mới. Để dừng Speech, đóng kết nối đang đọc PCM. Nếu phản hồi
+`200` đã bắt đầu, client không nhận mã HTTP thứ hai. Máy chủ có thể ghi nhận
+`499` khi kết nối ngắt trước khung cuối.
+
+Với Batch, `DELETE /api/batch/{id}` trả `202` khi tiếp nhận yêu cầu hủy.
+Đợi `GET /api/batch/{id}` trả `cancelled` rồi kiểm tra lại số suất CPU.
+Khi một luồng Speech đang chạy và Batch chờ khóa, `cpu_queue_depth` bằng 2
+trên máy chủ thử nghiệm có `VIENEU_CPU_QUEUE_SIZE=1`. Hủy xong cả hai thì
+giá trị trở về 0 và yêu cầu tổng hợp tiếp theo phải tạo được âm thanh.
+Xem [kịch bản kiểm thử tải](../README.md#tts-5-load-and-integration-tests).
+
 ## Thống kê sử dụng
 
 `GET /api/admin/usage` nhận các tham số query tùy chọn `client_id`, `start` và `end`. Mốc thời gian dùng ISO 8601. Giá trị thiếu múi giờ được hiểu là UTC. Khoảng lọc gồm `start` và loại `end`. Nếu `start >= end`, API trả `400`.
@@ -284,6 +319,10 @@ Nếu âm thanh được tạo dài hơn thời lượng cho phép, hệ thống
 
 - `overflow_cues = 0` nghĩa là chưa phát hiện cue bị tràn.
 - `overflow_cues > 0` cho biết số lượng cue bị tràn thời lượng.
+- Đoạn vừa đủ thời lượng không bị tính tràn. Nếu âm thanh còn dữ liệu sau
+  mốc kết thúc, đoạn đó chỉ được tính một lần dù có nhiều khung dư.
+- Với `output=zip`, mỗi đoạn được giữ trọn trong tệp riêng và `overflow_cues`
+  luôn bằng 0. Đợi `state=ready` để đọc kết quả cuối cùng.
 - Bộ đếm áp dụng khi ghép SRT thành một tệp WAV, MP3 hoặc OGG.
 - Khi xuất ZIP, từng cue được lưu riêng nên bộ đếm giữ giá trị `0`.
 - Cảnh báo tràn thời lượng không làm tác vụ chuyển sang trạng thái lỗi.
