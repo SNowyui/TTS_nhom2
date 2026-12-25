@@ -377,6 +377,21 @@ console.log('Saved speech.wav');`;
 
       info.append(client, detail, scopes, quotas);
 
+      // Legacy API keys are managed through environment variables.
+      if (record.client_id === 'legacy') {
+        const legacyNote = document.createElement('p');
+        legacyNote.className = 'hint';
+
+        legacyNote.textContent =
+          'Key này được quản lý qua biến môi trường VIENEU_API_KEY.';
+
+        info.appendChild(legacyNote);
+        row.appendChild(info);
+        keyList.appendChild(row);
+
+        continue;
+      }
+
       const actions = document.createElement('div');
       actions.className = 'clone-actions';
 
