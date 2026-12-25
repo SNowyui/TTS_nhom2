@@ -55,21 +55,53 @@ Gửi `X-Admin-Key` cho các thao tác dưới đây. Key quản trị lấy t�
 | Endpoint | Yêu cầu và phản hồi |
 | --- | --- |
 | `GET /api/metrics` | Trả metrics dạng Prometheus text; dùng `?format=json` hoặc `Accept: application/json` để nhận JSON. Giới hạn tối đa 1.000 `client_id` riêng biệt; client vượt ngưỡng được gộp thành `other`. |
-| `POST /api/admin/keys` | JSON gồm `client_id`, `project` tùy chọn (mặc định `default`) và `rate_limit_rpm` tùy chọn. Trả `201` với `api_key` và thông tin client, kèm `Cache-Control: no-store`. |
-| `GET /api/admin/keys` | Trả `200` với `{"keys": [...]}`. Mỗi mục gồm `client_id`, `project`, `status`, `rate_limit_rpm` và `created_at`. |
+| `POST /api/admin/keys` | JSON gồm `client_id` và các trường tùy chọn `project` (mặc định `default`), `rate_limit_rpm`, `scopes`, `daily_char_quota`, `monthly_char_quota`. Trả `201` với `api_key` và thông tin client, kèm `Cache-Control: no-store`. |
+| `GET /api/admin/keys` | Trả `200` với `{"keys": [...]}`. Mỗi mục gồm `client_id`, `project`, `status`, `rate_limit_rpm`, `created_at`, `scopes`, `daily_char_quota` và `monthly_char_quota`. |
+| `POST /api/admin/keys/{client_id}/rotate` | Gửi yêu cầu không có body. Trả `200` với `api_key` mới và thông tin client, kèm `Cache-Control: no-store`. Client chưa có trong kho trả `404`. Client đã bị thu hồi trả `409`. |
 | `POST /api/admin/keys/{client_id}/revoke` | Trả `200` với thông tin client và `status: "revoked"`. Client chưa có trong kho trả `404`. |
 | `GET /api/admin/usage` | Trả thống kê sử dụng. Xem mục [Thống kê sử dụng](#thống-kê-sử-dụng). |
 
-`client_id` dùng ASCII, dài tối đa 128 ký tự và phải khác rỗng sau khi cắt khoảng trắng. ID đã có hoặc ID dành riêng `legacy` trả `400`. Key gốc được trả đúng lúc tạo. `DATA/api_keys.json` lưu bản băm SHA-256 cùng thông tin client. Danh sách và phản hồi thu hồi chỉ trả thông tin client. Key `legacy` được cấu hình và thay thế qua `VIENEU_API_KEY`.
+`client_id` dùng ASCII, dài tối đa 128 ký tự và phải khác rỗng sau khi cắt khoảng trắng. ID đã có hoặc ID dành riêng `legacy` trả `400` khi tạo key. Giá trị `api_key` chỉ xuất hiện trong phản hồi tạo hoặc xoay key. `DATA/api_keys.json` lưu bản băm SHA-256 cùng thông tin client. Key `legacy` được cấu hình và thay thế qua `VIENEU_API_KEY`.
 
-Ví dụ cURL tạo key. Lưu giá trị `api_key` từ phản hồi ở nơi lưu bí mật của client.
+Máy chủ tiếp tục phục vụ trong khi xoay key. Sau khi xoay thành công, yêu cầu mới dùng key cũ trả `401`. Key mới giữ nguyên `client_id`, quyền, quota, giới hạn RPM và mức sử dụng đã ghi nhận. Nếu kho key không lưu được thay đổi, API trả `503` và key hiện tại vẫn có hiệu lực.
+
+Lệnh dưới đây tạo key cho dịch vụ chỉ dùng Speech, với quota 10.000 ký tự mỗi ngày và 200.000 ký tự mỗi tháng.
 
 ```bash
 curl --fail-with-body -X POST http://127.0.0.1:8765/api/admin/keys \
   -H "X-Admin-Key: $VIENEU_ADMIN_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"client_id":"elearning","project":"Lop hoc","rate_limit_rpm":60}'
+  -d '{"client_id":"elearning","project":"Lop hoc","rate_limit_rpm":60,"scopes":["tts"],"daily_char_quota":10000,"monthly_char_quota":200000}'
 ```
+
+Lệnh dưới đây xoay key của client `elearning`. Sau khi tạo hoặc xoay key, lưu giá trị `api_key` từ phản hồi ở nơi lưu bí mật của client.
+
+```bash
+curl --fail-with-body -X POST http://127.0.0.1:8765/api/admin/keys/elearning/rotate \
+  -H "X-Admin-Key: $VIENEU_ADMIN_KEY"
+```
+
+### Quyền của key
+
+`scopes` là danh sách quyền trong chế độ server. Bỏ qua trường này hoặc gửi `null` cấp đủ ba quyền để giữ tương thích với các key đã cấp trước đây. Gửi `[]` không cấp quyền nào trong bảng. Các API chỉ đọc như `GET /api/status` và `GET /api/voices` vẫn dùng được với key hợp lệ.
+
+| Scope | API yêu cầu quyền |
+| --- | --- |
+| `tts` | `POST /api/speech`. |
+| `batch` | Xem trước và tạo Batch, lấy trạng thái, tải kết quả và hủy Batch. |
+| `voices:clone` | `POST /api/voices`, `PATCH /api/voices/{id}` và `DELETE /api/voices/{id}`. |
+
+Key hợp lệ thiếu quyền nhận `403`. Ví dụ khi gọi Speech với key thiếu quyền `tts`.
+
+```json
+{"detail":"API key lacks the required scope","code":"insufficient_scope","required_scope":"tts"}
+```
+
+### Quota ký tự
+
+`daily_char_quota` và `monthly_char_quota` nhận số nguyên không âm. Bỏ qua hoặc gửi `null` để bỏ giới hạn tương ứng. Giá trị `0` chặn yêu cầu sử dụng ký tự trong kỳ. Quota ngày đặt lại lúc `00:00` UTC, quota tháng đặt lại lúc `00:00` UTC ngày đầu tháng.
+
+Speech và Batch dùng chung quota theo `client_id`. Speech tính độ dài văn bản sau khi cắt khoảng trắng đầu cuối và ghi nhận khi phản hồi `2xx` hoàn tất. Batch tính tổng độ dài các đoạn đã phân tích và ghi nhận khi tạo job trả `202`. Kỳ quota được xác định theo thời điểm bắt đầu yêu cầu. Các lượt đang xử lý được giữ trước quota trong cùng tiến trình server. Xem [Lỗi chung](#lỗi-chung) để phân biệt phản hồi vượt quota với các mã `429` khác.
 
 ## Thống kê sử dụng
 
@@ -168,6 +200,7 @@ CORS cho phép các origin trong `VIENEU_CORS_ORIGINS`. Trình duyệt có thể
 | Nguyên nhân HTTP `429` | Dấu hiệu | Cách thử lại |
 | --- | --- | --- |
 | Client hết lượt gọi theo cửa sổ trượt 60 giây | `{"detail":"Rate limit exceeded","code":"rate_limit_exceeded"}`, `X-RateLimit-Remaining: 0` | Chờ số giây trong `Retry-After`. |
+| Yêu cầu Speech hoặc Batch vượt quota ký tự | `{"detail":"Character quota exceeded","code":"character_quota_exceeded","period":"daily"}`. `period` là `daily` hoặc `monthly`. | `Retry-After` là số giây đến khi kỳ quota bị vượt đặt lại. Giảm số ký tự nếu riêng yêu cầu đã lớn hơn quota. |
 | Hết suất CPU | `{"detail":"CPU request queue is full"}` | Thử lại theo `Retry-After: 1`. Speech, Clone Voice và Batch dùng chung số suất CPU. |
 
 `X-RateLimit-Remaining` cho biết số lượt còn lại của client. `X-RateLimit-Reset` là Unix timestamp theo giây khi lượt cũ nhất trong cửa sổ hiện tại hết hạn. Phản hồi của client đã xác thực có thể mang các header hạn mức kể cả khi bước xử lý sau đó trả lỗi. Batch giữ suất CPU đến khi job kết thúc hoặc hủy có hiệu lực. Việc đóng stream giải phóng suất sau khi phản hồi stream kết thúc.

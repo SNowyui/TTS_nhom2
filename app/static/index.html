@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="vi">
 
@@ -40,26 +41,39 @@
     </div>
 
     <nav class="tabbar" role="tablist" aria-label="Chức năng chính">
-      <button type="button" class="tabbtn active" role="tab" aria-selected="true" aria-controls="panel-tts" id="tab-tts"
-        data-tab="tts">Đọc văn bản</button>
-      <button type="button" class="tabbtn" role="tab" aria-selected="false" aria-controls="panel-batch" id="tab-batch"
-        data-tab="batch">Đọc tài liệu / SRT</button>
-      <button type="button" class="tabbtn" role="tab" aria-selected="false" aria-controls="panel-voices" id="tab-voices"
-        data-tab="voices">Thư viện giọng</button>
-      <button type="button" class="tabbtn" role="tab" aria-selected="false" aria-controls="panel-settings"
+      <button type="button" class="tabbtn active" role="tab"
+        aria-selected="true" aria-controls="panel-tts"
+        id="tab-tts" data-tab="tts">Đọc văn bản</button>
+
+      <button type="button" class="tabbtn" role="tab"
+        aria-selected="false" aria-controls="panel-batch"
+        id="tab-batch" data-tab="batch">Đọc tài liệu / SRT</button>
+
+      <button type="button" class="tabbtn" role="tab"
+        aria-selected="false" aria-controls="panel-voices"
+        id="tab-voices" data-tab="voices">Thư viện giọng</button>
+
+      <button type="button" class="tabbtn" role="tab"
+        aria-selected="false" aria-controls="panel-settings"
         id="tab-settings" data-tab="settings">Cài đặt</button>
     </nav>
 
     <!-- TAB 1: TTS -->
-    <section class="tabpanel active" id="panel-tts" role="tabpanel" aria-labelledby="tab-tts">
+    <section class="tabpanel active" id="panel-tts"
+      role="tabpanel" aria-labelledby="tab-tts">
+
       <section class="card">
         <div class="field-row">
           <span class="label">Nội dung cần đọc</span>
           <div class="samples" id="samples"></div>
         </div>
+
         <textarea id="text" maxlength="3000"
           placeholder="Nhập hoặc dán đoạn văn bản tiếng Việt muốn chuyển thành giọng nói…"></textarea>
-        <div class="counter"><span id="count">0</span> / 3000</div>
+
+        <div class="counter">
+          <span id="count">0</span> / 3000
+        </div>
 
         <div class="controls">
           <div>
@@ -69,72 +83,121 @@
               <option value="ja">Tiếng Nhật (日本語)</option>
             </select>
           </div>
+
           <div>
             <label for="voice">Giọng đọc</label>
             <select id="voice" disabled>
               <option>Đang tải danh sách giọng…</option>
             </select>
           </div>
+
           <div class="actions">
-            <button class="primary" id="speakBtn" disabled title="Phím tắt: Ctrl + Enter">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <button class="primary" id="speakBtn" disabled
+              title="Phím tắt: Ctrl + Enter">
+              <svg width="14" height="14" viewBox="0 0 24 24"
+                fill="currentColor" aria-hidden="true">
                 <path d="M8 5v14l11-7z" />
               </svg>
               Đọc ngay
             </button>
-            <button class="ghost" id="previewVoice" type="button" disabled>Nghe giọng mẫu</button>
-            <button class="ghost" id="saveBtn" disabled>Lưu WAV</button>
-            <button class="ghost" id="stopBtn" disabled title="Phím tắt: Esc">Dừng</button>
+
+            <button class="ghost" id="previewVoice"
+              type="button" disabled>Nghe giọng mẫu</button>
+
+            <button class="ghost" id="saveBtn" disabled>
+              Lưu WAV
+            </button>
+
+            <button class="ghost" id="stopBtn" disabled
+              title="Phím tắt: Esc">Dừng</button>
           </div>
         </div>
 
         <div class="player">
           <div class="bars" id="bars" aria-hidden="true">
-            <span></span><span></span><span></span><span></span><span></span>
+            <span></span>
+            <span></span>
+            <span></span>
+            <span></span>
+            <span></span>
           </div>
-          <span class="player-label" id="playerLabel">Sẵn sàng</span>
+
+          <span class="player-label" id="playerLabel">
+            Sẵn sàng
+          </span>
+
           <span class="metric" id="metric"></span>
         </div>
       </section>
 
       <details class="card" id="cloneDetails">
         <summary>Nhân bản giọng nói từ tệp ghi âm</summary>
+
         <div class="clone-body">
           <div class="clone-grid">
             <div>
               <label for="cloneName">Tên giọng mới</label>
-              <input type="text" id="cloneName" maxlength="40" placeholder="Ví dụ: Giọng của Nam" />
+
+              <input type="text" id="cloneName"
+                maxlength="40"
+                placeholder="Ví dụ: Giọng của Nam" />
             </div>
+
             <div>
-              <label for="cloneFile">Tệp âm thanh mẫu (3–15 giây giọng rõ)</label>
-              <input type="file" id="cloneFile" accept=".wav,.mp3,.flac,.ogg,.m4a,audio/*" />
+              <label for="cloneFile">
+                Tệp âm thanh mẫu (3–15 giây giọng rõ)
+              </label>
+
+              <input type="file" id="cloneFile"
+                accept=".wav,.mp3,.flac,.ogg,.m4a,audio/*" />
             </div>
           </div>
+
           <p class="hint">
-            Sử dụng bản ghi âm rõ tiếng, ít tạp âm (khoảng 5–10 giây) để đạt chất lượng tốt nhất.
+            Sử dụng bản ghi âm rõ tiếng, ít tạp âm
+            (khoảng 5–10 giây) để đạt chất lượng tốt nhất.
             Dữ liệu giọng được lưu cục bộ trên máy của bạn.
           </p>
+
           <div class="clone-actions">
-            <button class="ghost" id="cloneBtn" type="button" disabled>Lưu giọng nhân bản</button>
+            <button class="ghost" id="cloneBtn"
+              type="button" disabled>
+              Lưu giọng nhân bản
+            </button>
+
             <span class="hint" id="cloneStatus"></span>
           </div>
         </div>
       </details>
     </section>
 
-    <!-- TAB 2: BATCH / DOC / SRT (3 BƯỚC RÕ RÀNG) -->
-    <section class="tabpanel" id="panel-batch" role="tabpanel" aria-labelledby="tab-batch" hidden>
+    <!-- TAB 2: BATCH / DOC / SRT -->
+    <section class="tabpanel" id="panel-batch"
+      role="tabpanel" aria-labelledby="tab-batch" hidden>
+
       <!-- BƯỚC 1: NGUỒN VĂN BẢN -->
       <section class="card">
         <div class="field-row">
-          <span class="label">Bước 1 · Nguồn văn bản (.txt, .srt, .docx)</span>
-          <button class="ghost" type="button" id="batchClearBtn">Xóa nội dung</button>
+          <span class="label">
+            Bước 1 · Nguồn văn bản (.txt, .srt, .docx)
+          </span>
+
+          <button class="ghost" type="button"
+            id="batchClearBtn">Xóa nội dung</button>
         </div>
 
         <div class="file-drop" id="batchDropzone" tabindex="0">
-          <input type="file" id="batchFile" accept=".txt,.srt,.docx,text/plain" />
-          <p class="drop-title" id="batchFileLabel">Kéo thả tệp .txt, .srt, .docx vào đây hoặc bấm để chọn</p>
-          <p class="hint">Hệ thống tự động tách đoạn và lọc thẻ định dạng phụ đề (tối đa 10 MB)</p>
+          <input type="file" id="batchFile"
+            accept=".txt,.srt,.docx,text/plain" />
+
+          <p class="drop-title" id="batchFileLabel">
+            Kéo thả tệp .txt, .srt, .docx vào đây hoặc bấm để chọn
+          </p>
+
+          <p class="hint">
+            Hệ thống tự động tách đoạn và lọc thẻ định dạng phụ đề
+            (tối đa 10 MB)
+          </p>
         </div>
 
         <textarea id="batchInput" rows="6"
@@ -144,104 +207,173 @@
       <!-- BƯỚC 2: CHỌN GIỌNG & XUẤT FILE -->
       <section class="card">
         <div class="field-row">
-          <span class="label">Bước 2 · Chọn giọng & Xuất âm thanh</span>
+          <span class="label">
+            Bước 2 · Chọn giọng & Xuất âm thanh
+          </span>
         </div>
 
         <div class="controls">
           <div>
-            <label for="batchVoice">Giọng đọc cho tài liệu</label>
+            <label for="batchVoice">
+              Giọng đọc cho tài liệu
+            </label>
+
             <select id="batchVoice" disabled>
               <option>Đang tải danh sách giọng…</option>
             </select>
           </div>
+
           <div class="actions">
-            <button class="primary" type="button" id="batchWavBtn" disabled title="Phím tắt: Ctrl + Enter">
+            <button class="primary" type="button"
+              id="batchWavBtn" disabled
+              title="Phím tắt: Ctrl + Enter">
               Tạo & Tải WAV ghép
             </button>
-            <button class="ghost" type="button" id="batchZipBtn" disabled>
+
+            <button class="ghost" type="button"
+              id="batchZipBtn" disabled>
               Tạo & Tải ZIP từng đoạn
             </button>
-            <button class="ghost" type="button" id="batchCancelBtn" disabled title="Phím tắt: Esc">
+
+            <button class="ghost" type="button"
+              id="batchCancelBtn" disabled
+              title="Phím tắt: Esc">
               Hủy
             </button>
           </div>
         </div>
 
-        <div class="progress-wrap" id="batchProgressWrap" style="margin-top: 12px;">
+        <div class="progress-wrap" id="batchProgressWrap"
+          style="margin-top: 12px;">
+
           <div class="progress-head">
-            <span id="batchProgressLabel">Đang chuẩn bị…</span>
+            <span id="batchProgressLabel">
+              Đang chuẩn bị…
+            </span>
+
             <span id="batchProgressPct">0%</span>
           </div>
+
           <div class="progress-track">
-            <div class="progress-fill" id="batchProgressFill" style="width: 0%;"></div>
+            <div class="progress-fill" id="batchProgressFill"
+              style="width: 0%;"></div>
           </div>
         </div>
 
         <div class="clone-actions" style="margin-top: 12px;">
-          <a class="primary" id="batchDownloadLink" hidden download>Tải tệp kết quả</a>
-          <span class="hint" id="batchStatus">Nhập văn bản hoặc chọn tệp để xem trước các đoạn.</span>
+          <a class="primary" id="batchDownloadLink"
+            hidden download>Tải tệp kết quả</a>
+
+          <span class="hint" id="batchStatus">
+            Nhập văn bản hoặc chọn tệp để xem trước các đoạn.
+          </span>
         </div>
       </section>
 
       <!-- BƯỚC 3: DANH SÁCH ĐOẠN -->
       <section class="card">
         <div class="field-row">
-          <span class="label">Bước 3 · Danh sách đoạn đã tách</span>
+          <span class="label">
+            Bước 3 · Danh sách đoạn đã tách
+          </span>
+
           <span class="hint" id="batchSummary">0 đoạn</span>
         </div>
+
         <ol class="batch-list" id="batchList"></ol>
       </section>
     </section>
 
     <!-- TAB 3: VOICE LIBRARY -->
-    <section class="tabpanel" id="panel-voices" role="tabpanel" aria-labelledby="tab-voices" hidden>
+    <section class="tabpanel" id="panel-voices"
+      role="tabpanel" aria-labelledby="tab-voices" hidden>
+
       <section class="card">
         <div class="field-row">
           <span class="label">Thư viện giọng nói</span>
           <span class="hint" id="voiceLibCount"></span>
         </div>
-        <div class="row" style="margin-top: 0; margin-bottom: 12px;">
-          <input type="text" id="voiceSearch" placeholder="Tìm tên hoặc đặc điểm giọng…"
+
+        <div class="row"
+          style="margin-top: 0; margin-bottom: 12px;">
+
+          <input type="text" id="voiceSearch"
+            placeholder="Tìm tên hoặc đặc điểm giọng…"
             style="flex: 1; min-width: 200px;" />
-          <button type="button" class="ghost" id="refreshVoicesBtn">Tải lại</button>
+
+          <button type="button" class="ghost"
+            id="refreshVoicesBtn">Tải lại</button>
         </div>
+
         <div class="voice-grid" id="voiceLibraryList"></div>
       </section>
     </section>
 
     <!-- TAB 4: SETTINGS -->
-    <section class="tabpanel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <section class="tabpanel" id="panel-settings"
+      role="tabpanel" aria-labelledby="tab-settings" hidden>
+
+      <!-- CẤU HÌNH MÔ HÌNH -->
       <section class="card">
         <div class="field-row">
-          <span class="label">Cấu hình mô hình & Giọng mặc định</span>
+          <span class="label">
+            Cấu hình mô hình & Giọng mặc định
+          </span>
+
           <span class="hint" id="settingsSaveStatus"></span>
         </div>
 
         <div class="clone-grid">
           <div>
-            <label for="settingDefaultVoice">Giọng đọc mặc định</label>
+            <label for="settingDefaultVoice">
+              Giọng đọc mặc định
+            </label>
+
             <select id="settingDefaultVoice" disabled>
               <option>Đang tải danh sách giọng…</option>
             </select>
           </div>
+
           <div>
-            <label for="settingPrecision">Độ chính xác tính toán CPU (Precision)</label>
-            <select id="settingPrecision" aria-describedby="precisionHint" disabled>
-              <option value="fp32">fp32 (Độ chính xác gốc, tốn nhiều RAM hơn)</option>
-              <option value="int8">int8 (Tiết kiệm RAM)</option>
+            <label for="settingPrecision">
+              Độ chính xác tính toán CPU (Precision)
+            </label>
+
+            <select id="settingPrecision"
+              aria-describedby="precisionHint" disabled>
+
+              <option value="fp32">
+                fp32 (Độ chính xác gốc, tốn nhiều RAM hơn)
+              </option>
+
+              <option value="int8">
+                int8 (Tiết kiệm RAM)
+              </option>
             </select>
           </div>
         </div>
-        <p id="precisionHint" class="hint" style="margin-top: 8px;">
+
+        <p id="precisionHint" class="hint"
+          style="margin-top: 8px;">
           Đổi Precision trên CPU sẽ nạp lại mô hình ngay sau khi lưu.
         </p>
 
         <div class="clone-actions" style="margin-top: 12px;">
-          <button class="primary" type="button" id="settingSaveServerBtn">Lưu cấu hình</button>
-          <button class="ghost" type="button" id="settingApiKeyBtn">Nhập / Đổi API Key</button>
+          <button class="primary" type="button"
+            id="settingSaveServerBtn">
+            Lưu cấu hình
+          </button>
+
+          <button class="ghost" type="button"
+            id="settingApiKeyBtn">
+            Nhập / Đổi API Key
+          </button>
         </div>
       </section>
+
+      <!-- ADMIN API KEY MANAGEMENT -->
       <section class="card" id="adminControlCard" hidden>
+
         <div class="field-row">
           <span class="label">Quản trị API Key</span>
           <span class="hint" id="adminStatus" role="status"></span>
@@ -249,14 +381,18 @@
 
         <label for="adminKeyInput">Admin Key</label>
 
-        <input type="password" id="adminKeyInput" placeholder="Nhập Admin Key" autocomplete="off" />
+        <input type="password" id="adminKeyInput"
+          placeholder="Nhập Admin Key"
+          autocomplete="off" />
 
         <div class="clone-actions" style="margin-top: 12px;">
-          <button class="primary" type="button" id="adminLoadBtn">
+          <button class="primary" type="button"
+            id="adminLoadBtn">
             Truy cập quản trị
           </button>
 
-          <button class="ghost" type="button" id="adminLogoutBtn">
+          <button class="ghost" type="button"
+            id="adminLogoutBtn">
             Đăng xuất
           </button>
         </div>
@@ -267,101 +403,300 @@
           <div class="clone-grid">
             <div>
               <label for="adminClientId">Client ID</label>
-              <input type="text" id="adminClientId" placeholder="client-01" />
+
+              <input type="text" id="adminClientId"
+                placeholder="client-01"
+                maxlength="128" />
             </div>
 
             <div>
               <label for="adminProject">Tên dự án</label>
-              <input type="text" id="adminProject" placeholder="Tên dự án" />
+
+              <input type="text" id="adminProject"
+                placeholder="Tên dự án" />
             </div>
 
             <div>
-              <label for="adminRPM">Giới hạn request/phút</label>
-              <input type="number" id="adminRPM" min="1" step="1" placeholder="Mặc định của máy chủ" />
+              <label for="adminRPM">
+                Giới hạn request/phút
+              </label>
+
+              <input type="number" id="adminRPM"
+                min="1" step="1"
+                placeholder="Mặc định của máy chủ" />
+            </div>
+
+            <div>
+              <label for="adminDailyQuota">
+                Quota ký tự/ngày
+              </label>
+
+              <input type="number" id="adminDailyQuota"
+                min="0" step="1"
+                placeholder="Không giới hạn" />
+            </div>
+
+            <div>
+              <label for="adminMonthlyQuota">
+                Quota ký tự/tháng
+              </label>
+
+              <input type="number" id="adminMonthlyQuota"
+                min="0" step="1"
+                placeholder="Không giới hạn" />
             </div>
           </div>
 
+          <!-- QUẢN LÝ SCOPE -->
+          <div style="margin-top: 16px;">
+            <span class="label">
+              Phân quyền API Key (Scopes)
+            </span>
+
+            <div class="setting-list">
+              <label class="setting-item">
+                <input type="checkbox"
+                  name="adminScope" value="tts" checked />
+
+                <div>
+                  <strong>tts</strong>
+                  <p class="hint">Tổng hợp giọng nói.</p>
+                </div>
+              </label>
+
+              <label class="setting-item">
+                <input type="checkbox"
+                  name="adminScope" value="batch" checked />
+
+                <div>
+                  <strong>batch</strong>
+                  <p class="hint">
+                    Xử lý tài liệu và phụ đề.
+                  </p>
+                </div>
+              </label>
+
+              <label class="setting-item">
+                <input type="checkbox"
+                  name="adminScope" value="voices:clone" checked />
+
+                <div>
+                  <strong>voices:clone</strong>
+                  <p class="hint">Nhân bản giọng nói.</p>
+                </div>
+              </label>
+            </div>
+
+            <p class="hint">
+              Quota để trống nghĩa là không giới hạn.
+              Giá trị 0 nghĩa là quota bằng 0.
+            </p>
+          </div>
+
           <div class="clone-actions" style="margin-top: 12px;">
-            <button class="primary" type="button" id="adminCreateBtn">
+            <button class="primary" type="button"
+              id="adminCreateBtn">
               Tạo API Key
             </button>
           </div>
 
-          <div id="adminNewKeyBox" hidden>
+          <!-- MODAL HIỂN THỊ KEY MỚI VÀ CODE MẪU -->
+          <dialog id="adminNewKeyBox"
+            aria-labelledby="adminNewKeyTitle"
+            style="
+              width: min(640px, calc(100% - 32px));
+              max-height: 85vh;
+              overflow: auto;
+              padding: 20px;
+              border: 1px solid #37465e;
+              border-radius: 12px;
+              background: #141c2b;
+              color: #e6edf7;
+            ">
+
+            <h3 id="adminNewKeyTitle">API Key mới</h3>
+
             <p class="hint">
-              Hãy lưu API Key mới. Key chỉ được trả về khi tạo.
+              Hãy lưu API Key ngay.
+              Key chỉ được trả về khi tạo hoặc xoay vòng
+              và không thể xem lại sau khi đóng.
             </p>
 
-            <input type="text" id="adminNewKey" readonly />
+            <label for="adminNewKey">Client API Key</label>
 
-            <button class="ghost" type="button" id="adminCopyKeyBtn">
-              Sao chép
-            </button>
-          </div>
+            <input type="text" id="adminNewKey"
+              readonly autocomplete="off" />
 
+            <div class="clone-actions" style="margin-top: 10px;">
+              <button class="ghost" type="button"
+                id="adminCopyKeyBtn">
+                Sao chép API Key
+              </button>
+            </div>
+
+            <h3 style="margin-top: 20px;">
+              Code tích hợp API
+            </h3>
+
+            <p class="hint">
+              Thiết lập biến môi trường VIENEU_API_KEY
+              bằng key vừa cấp.
+              Các ví dụ gọi API Speech yêu cầu scope tts.
+            </p>
+
+            <label for="adminSnippetLanguage">
+              Ngôn ngữ tích hợp
+            </label>
+
+            <select id="adminSnippetLanguage">
+              <option value="curl">cURL (PowerShell)</option>
+              <option value="python">Python</option>
+              <option value="node">Node.js</option>
+            </select>
+
+            <textarea id="adminSnippetCode"
+              rows="12" readonly spellcheck="false"
+              style="
+                width: 100%;
+                margin-top: 10px;
+                font-family: monospace;
+              "></textarea>
+
+            <p class="hint">
+              Khi dùng HTTPS với chứng chỉ nội bộ,
+              client cần tin cậy CA của máy chủ.
+              Không tắt xác minh chứng chỉ TLS.
+            </p>
+
+            <div class="clone-actions"
+              style="margin-top: 12px;">
+
+              <button class="ghost" type="button"
+                id="adminCopySnippetBtn">
+                Sao chép code
+              </button>
+
+              <button class="primary" type="button"
+                id="adminCloseKeyBtn">
+                Đóng
+              </button>
+            </div>
+
+            <p id="adminKeyDialogStatus"
+              class="hint" role="status"></p>
+          </dialog>
+
+          <!-- DANH SÁCH API KEY -->
           <div class="field-row" style="margin-top: 20px;">
             <span class="label">Danh sách API Key</span>
 
-            <button class="ghost" type="button" id="adminRefreshBtn">
+            <button class="ghost" type="button"
+              id="adminRefreshBtn">
               Làm mới
             </button>
           </div>
 
           <div id="adminKeyList"></div>
 
+          <!-- THỐNG KÊ SỬ DỤNG -->
           <div class="field-row" style="margin-top: 20px;">
-            <span class="label">Thống kê sử dụng API</span>
+            <span class="label">
+              Thống kê sử dụng API
+            </span>
 
-            <button class="ghost" type="button" id="adminUsageBtn">
+            <button class="ghost" type="button"
+              id="adminUsageBtn">
               Xem thống kê
             </button>
           </div>
 
-          <pre id="adminUsageResult" style="white-space: pre-wrap; overflow-wrap: anywhere;"></pre>
+          <pre id="adminUsageResult"
+            style="white-space: pre-wrap; overflow-wrap: anywhere;"></pre>
         </div>
       </section>
+
+      <!-- TÙY CHỌN GIAO DIỆN -->
       <section class="card">
         <div class="field-row">
           <span class="label">Tùy chọn giao diện</span>
-          <button class="ghost" type="button" id="settingsResetBtn">Khôi phục mặc định</button>
+
+          <button class="ghost" type="button"
+            id="settingsResetBtn">
+            Khôi phục mặc định
+          </button>
         </div>
+
         <div class="setting-list">
+
           <label class="setting-item">
-            <input type="checkbox" id="settingSavePicker" checked />
+            <input type="checkbox"
+              id="settingSavePicker" checked />
+
             <div>
               <strong>Hỏi vị trí lưu khi xuất WAV</strong>
-              <p class="hint">Mở hộp thoại chọn thư mục lưu tệp (nếu trình duyệt hỗ trợ) thay vì tải thẳng vào
-                Downloads.</p>
+
+              <p class="hint">
+                Mở hộp thoại chọn thư mục lưu tệp
+                (nếu trình duyệt hỗ trợ)
+                thay vì tải thẳng vào Downloads.
+              </p>
             </div>
           </label>
+
           <label class="setting-item">
-            <input type="checkbox" id="settingAutoClearErr" checked />
+            <input type="checkbox"
+              id="settingAutoClearErr" checked />
+
             <div>
-              <strong>Tự xóa thông báo lỗi khi máy chủ sẵn sàng</strong>
-              <p class="hint">Tự động ẩn thanh cảnh báo đỏ khi mô hình đã tải xong và hoạt động bình thường.</p>
+              <strong>
+                Tự xóa thông báo lỗi khi máy chủ sẵn sàng
+              </strong>
+
+              <p class="hint">
+                Tự động ẩn thanh cảnh báo đỏ khi mô hình
+                đã tải xong và hoạt động bình thường.
+              </p>
             </div>
           </label>
+
           <label class="setting-item">
-            <input type="checkbox" id="settingRememberTab" />
+            <input type="checkbox"
+              id="settingRememberTab" />
+
             <div>
               <strong>Ghi nhớ tab đang mở</strong>
-              <p class="hint">Mở lại đúng tab gần nhất khi tải lại trang.</p>
+
+              <p class="hint">
+                Mở lại đúng tab gần nhất khi tải lại trang.
+              </p>
             </div>
           </label>
         </div>
       </section>
 
+      <!-- ĐIỀU KHIỂN ỨNG DỤNG DESKTOP -->
       <section class="card" id="desktopControlCard" hidden>
+
         <div class="field-row">
-          <span class="label">Điều khiển ứng dụng Desktop</span>
+          <span class="label">
+            Điều khiển ứng dụng Desktop
+          </span>
         </div>
-        <p class="hint">Dừng tiến trình máy chủ nền và đóng ứng dụng VieNeu-TTS an toàn.</p>
+
+        <p class="hint">
+          Dừng tiến trình máy chủ nền và đóng ứng dụng
+          VieNeu-TTS an toàn.
+        </p>
+
         <div class="clone-actions" style="margin-top: 10px;">
-          <button class="ghost" type="button" id="shutdownAppBtn" style="color: var(--error, #dc2626);">
+          <button class="ghost" type="button"
+            id="shutdownAppBtn"
+            style="color: var(--error, #dc2626);">
             Tắt ứng dụng
           </button>
         </div>
       </section>
+
     </section>
 
     <footer class="foot">
@@ -371,22 +706,51 @@
   </div>
 
   <!-- MODAL NHẬP API KEY KHI SERVER TRẢ 401 -->
-  <dialog id="apiKeyModal" class="card" style="max-width: 420px; width: 92%; border-radius: 14px; padding: 20px;">
+  <dialog id="apiKeyModal" class="card"
+    style="
+      max-width: 420px;
+      width: 92%;
+      border-radius: 14px;
+      padding: 20px;
+    ">
+
     <form method="dialog" id="apiKeyForm">
+
       <div class="field-row">
-        <span class="label">Yêu cầu xác thực (X-API-Key)</span>
+        <span class="label">
+          Yêu cầu xác thực (X-API-Key)
+        </span>
       </div>
+
       <p class="hint" style="margin: 8px 0 12px;">
-        Máy chủ đang bật chế độ bảo vệ bằng API Key (mã lỗi 401). Vui lòng nhập khóa truy cập để tiếp tục.
+        Máy chủ đang bật chế độ bảo vệ bằng API Key
+        (mã lỗi 401).
+        Vui lòng nhập khóa truy cập để tiếp tục.
       </p>
+
       <div>
         <label for="apiKeyInput">Mã API Key</label>
-        <input type="password" id="apiKeyInput" placeholder="Nhập X-API-Key…" required autocomplete="off" />
+
+        <input type="password" id="apiKeyInput"
+          placeholder="Nhập X-API-Key…"
+          required autocomplete="off" />
       </div>
-      <p class="hint" id="apiKeyError" style="color: var(--error, #dc2626); margin-top: 6px;" hidden></p>
-      <div class="clone-actions" style="margin-top: 16px; justify-content: flex-end;">
-        <button class="ghost" type="button" id="apiKeyCancelBtn">Đóng</button>
-        <button class="primary" type="submit">Lưu & Kết nối lại</button>
+
+      <p class="hint" id="apiKeyError"
+        style="color: var(--error, #dc2626); margin-top: 6px;"
+        hidden></p>
+
+      <div class="clone-actions"
+        style="margin-top: 16px; justify-content: flex-end;">
+
+        <button class="ghost" type="button"
+          id="apiKeyCancelBtn">
+          Đóng
+        </button>
+
+        <button class="primary" type="submit">
+          Lưu & Kết nối lại
+        </button>
       </div>
     </form>
   </dialog>
