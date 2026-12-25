@@ -27,6 +27,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.openapi.docs import get_swagger_ui_oauth2_redirect_html
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
@@ -679,7 +680,7 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(japanese_runtime.close)
 
 
-app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan)
+app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan, docs_url=None)
 app.state.prefer = "auto"
 app.state.model_dir = None
 app.state.shutdown = None
@@ -759,6 +760,8 @@ class SpeechRequest(BaseModel):
         default=None, description="Defaults to PCM for streaming and WAV for files. "
         "Selecting wav, mp3 or ogg alone requests a file.",
     )
+
+
 class JapaneseSpeedStream:
     """Apply playback speed to one Japanese streaming request."""
 
@@ -806,6 +809,16 @@ def _voice_name(name: str) -> str:
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/docs", include_in_schema=False)
+def swagger_docs():
+    return FileResponse(STATIC / "docs.html")
+
+
+@app.get("/docs/oauth2-redirect", include_in_schema=False)
+def swagger_oauth2_redirect():
+    return get_swagger_ui_oauth2_redirect_html()
 
 
 def _epoch(value: datetime | None) -> float | None:
@@ -1072,6 +1085,12 @@ def speech(req: SpeechRequest, request: Request = None):
     _track_text(request, len(text), req.voice, lang)
     if not text:
         raise HTTPException(400, "empty text")
+
+    if lang == "vi" and req.speed != 1.0:
+        raise HTTPException(
+            400,
+            "Speed adjustment is only supported for Japanese."
+        )
 
     # Preserve legacy PCM streaming when both options are omitted.
     stream = req.stream if "stream" in req.model_fields_set else req.format in (None, "pcm")
