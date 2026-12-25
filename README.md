@@ -151,9 +151,11 @@ the default.
 |---|---|
 | `GET /api/status` | `state` (`loading`/`ready`/`error`), engine, device, precision, reason, load time |
 | `GET /api/voices` | preset + cloned voices |
-| `POST /api/speech` | `{text, voice, stream}` → `audio/pcm` (48 kHz s16le mono) or `audio/wav` |
+| `POST /api/speech` | `{text, voice, lang, stream, format, speed}` → streaming PCM or a PCM, WAV, MP3 or OGG file. Custom speed is Japanese-only. |
 | `POST /api/voices` | multipart `name` + `audio` → clone a voice, persisted to `data/user_voices.json` |
 | `GET /api/health` | liveness for a shell/supervisor |
+| `POST /api/batch` | submit text, TXT, DOCX or SRT and poll the returned job ID |
+| `GET /api/metrics` | server metrics in Prometheus text or JSON, requires `X-Admin-Key` |
 
 The UI streams with `fetch` + Web Audio: buffers are scheduled as they arrive, so
 playback starts in ~0.5–0.9 s instead of waiting for the whole clip.
@@ -326,6 +328,62 @@ curl.exe -4 --ssl-revoke-best-effort --cacert "$ca" -H "X-Admin-Key: $env:VIENEU
 A successful authenticated request returns HTTP 200 and
 Prometheus-compatible metrics.
 
+#### Prometheus scraping
+
+For a Prometheus service running directly on the Docker host, scrape the
+loopback port published by Compose. Adjust `8765` if you changed `PORT`.
+In a separate container, `127.0.0.1` refers to that container.
+
+Use a Prometheus release supporting [custom HTTP headers](https://prometheus.io/docs/prometheus/latest/configuration/configuration/).
+Have your secret manager write the raw `VIENEU_ADMIN_KEY` value to
+`/etc/prometheus/secrets/vieneu-admin`, readable only by the service account
+and administrators. This credential also grants key management access.
+Keep it out of Git, URLs, labels and dashboards. Add the job under the existing
+`scrape_configs` list in `/etc/prometheus/prometheus.yml`.
+
+```yaml
+scrape_configs:
+  - job_name: vieneu
+    scheme: http
+    metrics_path: /api/metrics
+    scrape_interval: 15s
+    scrape_timeout: 5s
+    follow_redirects: false
+    http_headers:
+      X-Admin-Key:
+        files: ["/etc/prometheus/secrets/vieneu-admin"]
+    static_configs:
+      - targets: ["127.0.0.1:8765"]
+```
+
+For a trusted remote collector, change `scheme` to `https` and the target to
+the Caddy hostname and port, for example `tts.example.com:443`. Keep certificate
+verification enabled. Restrict access to the collector and keep the Prometheus
+UI private. Use the default text response for scraping. JSON is for diagnostics.
+
+Validate as the service account, then reload the running service. Example
+for a Linux systemd unit named `prometheus`:
+
+```bash
+sudo -u prometheus promtool check config /etc/prometheus/prometheus.yml &&
+  sudo systemctl kill --kill-who=main --signal=HUP prometheus.service
+```
+
+In **Status → Targets**, check the last scrape and any error. Run these queries
+after sending traffic. A successful scrape alone does not indicate model readiness.
+
+| PromQL | Interpretation |
+| --- | --- |
+| `up{job="vieneu"}` | Expect 1 for each reachable, authenticated target. |
+| `cpu_queue_depth{job="vieneu"}` | CPU slots in use, including waiting work. Expect 0 after all work ends. |
+| `sum by (endpoint) (increase(http_requests_429_total{job="vieneu"}[5m]))` | Recent rejections by route. A series appears after its first rejection. |
+| `batch_jobs_by_status{job="vieneu",status="running"}` | Batch jobs running or waiting for the engine lock. |
+
+For HTTP 403, check the admin secret on both sides and the service account's
+file permissions. For 404, verify server mode and the path. If the response is
+JSON, remove `?format=json` and any custom `Accept: application/json` header.
+See the [metrics contract](docs/API_CONTRACT.md#giám-sát-máy-chủ).
+
 ### 7. Audio formats and image optimization
 
 The CPU Docker image uses SoundFile and libsndfile to encode
@@ -378,6 +436,30 @@ before exposing the service to untrusted networks.
 Keep the backend port restricted to loopback access so external
 clients use the HTTPS reverse proxy.
 
+For example, set the DNS A/AAAA records for your actual hostname, forward
+TCP 80 and 443 to Caddy and preserve its data volume for
+[automatic HTTPS](https://caddyserver.com/docs/automatic-https).
+The supplied Caddyfile proxies all paths, including the admin API and metrics.
+Restrict these paths to trusted networks at your gateway before exposing the
+service. Use the intended interface address in place of the example below.
+
+```bash
+# Bash, from the repository root. Inject the secrets into the environment first.
+: "${VIENEU_ADMIN_KEY:?Missing administrator key}"
+: "${VIENEU_API_KEY:?Missing client key}"
+export VIENEU_ADMIN_KEY VIENEU_API_KEY
+export VIENEU_TLS_HOST=tts.example.com VIENEU_PROXY_BIND=192.0.2.10
+docker compose -f docker/docker-compose.yml --profile prod up -d --build
+docker compose -f docker/docker-compose.yml --profile prod ps
+curl -fsS "https://${VIENEU_TLS_HOST}/api/health"
+curl -sS -o /dev/null -w '%{http_code}\n' "https://${VIENEU_TLS_HOST}/api/voices"
+```
+
+After the first model download, verify `"ok":true` and `"mode":"server"` in
+the health response. The call to Voices without credentials should return
+401. If TLS fails, check DNS, port forwarding and the Caddy logs before
+sending any credentials.
+
 Public-domain certificate issuance and GPU deployment require
 separate environment-specific verification.
 
@@ -409,6 +491,34 @@ docker compose -f docker/docker-compose.yml --profile prod up -d
 
 Ensure the required environment variables are available before
 recreating or starting the deployment.
+
+## TTS-5 load and integration tests
+
+From the repository root, use Python 3.11+ with `requirements.txt` installed.
+
+```bash
+python -m pip install httpx
+python -m unittest discover -s tests -p test_tts5.py -v
+python -m benchmarks.tts5_load --clients 6 --rounds 3
+```
+
+The script starts a private Uvicorn server on an ephemeral loopback port.
+It uses temporary data and synthetic audio with the real HTTP handlers,
+key store, usage database, metrics, Batch worker and CPU lock. It needs no
+production credentials, model weights or running server.
+
+Choose 3–24 clients and 1–20 rounds. In each round one client streams PCM
+and rotates its key. The other clients each send four concurrent requests
+while Speech and Batch occupy both CPU slots. Three POSTs should return 429
+and one GET should return 200. The script cancels a waiting Batch, closes
+the stream and cancels another Batch during inference. It reacquires the
+CPU lock, generates a WAV and checks voice creation after recovery.
+
+A failed check exits nonzero. `burst_p95_ms` measures response latency during
+the burst, including rejections. Use the [Docker benchmark](benchmarks/benchmark_docker.py)
+to measure model performance. The script compares JSON and Prometheus counters
+per client and route. With the defaults, expect 45 queue rejections plus one
+separate RPM rejection (`metrics_429=46`), 3 rotations and 6 cancelled jobs.
 
 ## Wrapping it in a desktop shell
 
@@ -447,8 +557,8 @@ ONNX Runtime reject the external-data file.
   (`max_streams`), so a GPU build can serve multiple listeners.
 - First voice clone pays ~20 s of one-time encoder init. Warm it at startup if
   cloning is a headline feature.
-- Long text is chunked internally (256 chars); there is no document/SRT import
-  yet — the upstream Gradio app has one if you need the reference.
+- Single-file SRT export clips speech at cue boundaries. Check `overflow_cues`
+  or choose ZIP to retain each complete clip.
 
 ## Docker Microservice
 
