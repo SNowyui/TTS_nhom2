@@ -2,6 +2,23 @@
 
 Hợp đồng cho Desktop và Internal TTS Microservice. Ví dụ dùng `http://127.0.0.1:8765`, địa chỉ mặc định của `run.py`. FastAPI cung cấp giao diện thử API tại `/docs` và schema tại `/openapi.json`.
 
+## Phạm vi kiểm thử Mini-SaaS
+
+Trên bản `427e716`, [Compose SaaS](../docker/docker-compose.saas.yml) cung cấp
+PostgreSQL, Redis và MinIO. Các API hiện hành bên dưới vẫn dùng kho khóa và
+thống kê cục bộ. [Bộ kiểm thử TTS-5](../README.md#saas-simulator-mode) phân biệt
+kết quả trên một API với kiểm thử hai bản sao dùng chung Redis.
+
+Các điều kiện sau dùng để nghiệm thu **khi nhóm ghép đủ dịch vụ**. Chúng chưa
+được triển khai trong phiên bản này.
+
+| Luồng | Điều kiện nghiệm thu |
+| --- | --- |
+| Hạn mức | Cùng `client_id` trên hai API dùng chung RPM và quota. Chỉ tính `429` có `code` đúng với hạn mức đang thử. Không tính lỗi đầy hàng đợi là vượt quota. |
+| Batch | `POST /api/batch` trả `202` và `X-Request-ID` khớp sự kiện sử dụng. Sau khi API khởi động lại, khóa cũ vẫn đọc được job và tổng ký tự. |
+| Tải kết quả | Khi job `ready`, kiểm tra URL ký sẵn tuyệt đối trong `result_url` hoặc `presigned_url`. Tải trực tiếp, không gửi khóa API cho MinIO. Sau khi hết hạn, chính URL đó phải trả `403`. |
+| Đổi gói | Kịch bản giả định `POST /api/admin/keys/{client_id}/plan` nhận `{"plan_id":"pro"}` với `X-Admin-Key`. Kiểm tra `plan_id` trong danh sách khóa rồi gửi lại cùng yêu cầu bằng khóa cũ. |
+
 ## Cấu hình khi khởi động
 
 | Biến môi trường | Hành vi |
@@ -195,7 +212,8 @@ Nếu `user_voices.json` bị hỏng, sai cấu trúc hoặc không đọc đư�
 `POST /api/speech` nhận JSON. Hệ thống hỗ trợ 5 giọng đọc tiếng Nhật.
 Có thể truyền `lang:"ja"` để sử dụng giọng Nhật mặc định.
 Nếu bỏ qua `lang`, ngôn ngữ được suy ra từ tiền tố của `voice`.
-Yêu cầu không có tiền tố tiếng Nhật tiếp tục sử dụng tiếng Việt.
+Nếu `lang` và tiền tố giọng đều không chỉ định tiếng Nhật, ứng dụng dùng
+tiếng Việt. `lang: "vi"` đi cùng giọng có tiền tố `ja:` trả `400`.
 
 ### Danh sách giọng đọc tiếng Nhật
 
@@ -255,9 +273,20 @@ Yêu cầu hợp lệ đầu tiên tới `/api/speech` hoặc `/api/batch` dùng
 | `ogg` | `400` | Tệp OGG `audio/ogg` |
 
 Khi bỏ qua `stream`, yêu cầu tự chọn stream nếu thiếu `format` hoặc dùng `pcm`. Các định dạng `wav`, `mp3` và `ogg` tự chọn xuất tệp cho trường hợp bỏ qua `stream`. Âm thanh đầu ra mono 48 kHz. Phản hồi PCM dùng signed 16-bit little-endian và có `X-Sample-Rate: 48000`, `X-Channels: 1`, `X-Sample-Format: s16le`. Ghép byte lẻ ở cuối một chunk mạng với chunk kế tiếp. Hủy request để dừng stream. Khi bộ mã hóa âm thanh không thực hiện được yêu cầu, API trả `503`.
-Phản hồi tổng hợp không streaming bao gồm `X-Inference-Seconds` (thời gian inference, giây) và `X-Audio-Duration` (thời lượng âm thanh, giây). Hai header này không có trên PCM stream vì các giá trị cuối chưa được biết khi gửi header.
 
-Ví dụ Python xuất MP3.
+### Thời gian xử lý và thời lượng âm thanh
+
+Hai header sau chỉ có khi tổng hợp thành công và trả toàn bộ âm thanh trong
+một phản hồi, kể cả `format: "pcm"` với `stream: false`. Giá trị là số giây
+với sáu chữ số sau dấu thập phân. PCM phát trực tiếp và phản hồi lỗi không
+có hai header này.
+
+| Header | Ý nghĩa |
+| --- | --- |
+| `X-Inference-Seconds` | Thời gian gọi hàm tổng hợp, gồm thời gian đợi khóa bên trong hàm. Không gồm mã hóa tệp và truyền qua mạng. |
+| `X-Audio-Duration` | Thời lượng dựa trên mẫu âm thanh mono 48 kHz trước khi nén. Ví dụ 4.800 byte PCM 16-bit tương ứng 2.400 mẫu, tức `0.050000` giây. |
+
+Ví dụ xuất MP3 dưới đây dùng chế độ trả toàn bộ tệp.
 
 ```python
 import os
@@ -325,11 +354,11 @@ Nếu âm thanh được tạo dài hơn thời lượng cho phép, hệ thống
 - `overflow_cues = 0` nghĩa là chưa phát hiện cue bị tràn.
 - `overflow_cues > 0` cho biết số lượng cue bị tràn thời lượng.
 - Đoạn vừa đủ thời lượng không bị tính tràn. Nếu âm thanh còn dữ liệu sau
-  mốc kết thúc, đoạn đó chỉ được tính một lần dù có nhiều khung dư.
+  mốc kết thúc, đoạn đó chỉ được tính một lần dù có nhiều khung dư. Ví dụ
+  một cue dài 50 ms chứa vừa 2.400 mẫu ở 48 kHz. Có 2.401 mẫu là tràn.
 - Với `output=zip`, mỗi đoạn được giữ trọn trong tệp riêng và `overflow_cues`
   luôn bằng 0. Đợi `state=ready` để đọc kết quả cuối cùng.
 - Bộ đếm áp dụng khi ghép SRT thành một tệp WAV, MP3 hoặc OGG.
-- Khi xuất ZIP, từng cue được lưu riêng nên bộ đếm giữ giá trị `0`.
 - Cảnh báo tràn thời lượng không làm tác vụ chuyển sang trạng thái lỗi.
 
 Ví dụ một phần phản hồi khi có 2 cue bị tràn trong 10 cue:

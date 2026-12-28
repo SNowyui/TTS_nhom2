@@ -492,6 +492,97 @@ docker compose -f docker/docker-compose.yml --profile prod up -d
 Ensure the required environment variables are available before
 recreating or starting the deployment.
 
+## SaaS Simulator Mode
+
+The [SaaS Compose file](docker/docker-compose.saas.yml) currently provides PostgreSQL,
+Redis, MinIO and bucket initialization. Follow the [infrastructure guide](docker/README.saas.md)
+to generate a private `.env.saas`, start the services and check the bucket. Desktop
+and the existing CPU server continue to use local storage. Starting the infrastructure
+alone does not connect the API to it.
+
+### QA and benchmark
+
+From the repository root, use Python 3.11+ with `requirements.txt` installed.
+
+```bash
+python -m pip install httpx
+python -m unittest discover -s tests -p test_saas.py -v
+python -m benchmarks.saas_load local
+```
+
+The local run starts one loopback API with real middleware and SQLite accounting,
+synthetic speech and 20 CPU slots. A fresh key is used for each 20-request burst.
+Only the expected 429 code counts as a limit rejection. A full CPU queue, a
+different error code or a missing `Retry-After` fails the run.
+
+| Local baseline on 2026-12-28 | HTTP 200 | HTTP 429 | p95 including rejections |
+| --- | ---: | ---: | ---: |
+| Speech, 30 characters per day, 3 characters per call | 10 | 10 | 65.87 ms |
+| Voices, 10 requests per minute | 10 | 10 | 87.49 ms |
+
+The baseline verifies admission and accounting on one API. Measure the two
+replicas separately when available. The negative control in `tests/test_saas.py`
+checks that the runner fails when independent budgets allow 20 requests.
+
+The [integration workflow](.github/workflows/saas-integration.yml) starts fresh
+PostgreSQL 16 and Redis 7 services. It checks cross-connection visibility,
+rollback, a concurrent counter, expiry and FIFO ordering. The same service
+checks can run against a disposable database with permission to create a test
+table. Set `VIENEU_DATABASE_URL` and `VIENEU_REDIS_URL` first.
+
+```bash
+python -m pip install 'psycopg[binary]>=3.2,<4' 'redis>=5,<7'
+python tests/saas_services.py -v
+```
+
+### Full-stack demo checklist
+
+These checks require the SaaS adapters, migrated schema, a separate Worker,
+two API replicas, Caddy and the monitoring stack. Run only against a disposable
+demo environment. The runner creates random client IDs and revokes its own keys
+on exit. Usage records, revoked key metadata and generated objects may remain.
+
+Load `VIENEU_ADMIN_KEY`, `VIENEU_DATABASE_URL`, `VIENEU_REDIS_URL`,
+`VIENEU_S3_ENDPOINT`, `VIENEU_S3_BUCKET` and `VIENEU_S3_PRESIGN_SECONDS`
+into the test process. Compose's `--env-file` does not export these to Python.
+For host tests use the published loopback ports (15432, 16379, 19000) and
+the credentials generated for your installation. Configure the signer and
+client with the same reachable MinIO origin, bucket and 30-second TTL.
+Never edit a signed URL or publish credentials in the report.
+
+Set `GATEWAY` to the trusted Caddy origin and `API_A`, `API_B` to two distinct
+replica origins. Use HTTPS with a trusted certificate or HTTP on loopback.
+The following examples use Bash.
+
+```bash
+python -m benchmarks.saas_load scale --api "$API_A" --api "$API_B"
+python -m benchmarks.saas_load batch --api "$GATEWAY"
+python -m benchmarks.saas_load plan --api "$GATEWAY"
+```
+
+1. **Persistence.** On the local Compose demo only, add `--restart-api` to
+   the batch command. This explicitly runs `docker compose` to restart
+   `vieneu-api` after the job is ready. Confirm the original key still reads
+   the same job and usage. Check `restart_checked` is true.
+2. **Shared limits.** Allow at least 20 CPU slots per replica and sufficient
+   IP limits. The scale run alternates calls between replicas. Expect 10
+   successes and 10 rejections per burst across both, 30 characters on
+   both usage views and matching Redis keys. Confirm both replica logs show
+   traffic. Avoid a UTC day boundary during the quota run.
+3. **Worker and storage.** Match the request ID to PostgreSQL usage and check
+   the Worker log for the job. Confirm the completed object's key matches
+   the signed MinIO path. The same URL must return WAV data then 403 after TTL.
+4. **Plans.** Configure a demo Free daily quota below 3000 and a higher Pro
+   quota. The plan command retries identical speech on the same key after
+   upgrading. Expect 429 then 200. Repeat with the Admin UI for the live demo.
+5. **Monitoring.** Check both API targets and the Worker in Prometheus.
+   In Grafana capture the run window with request rate, 429 and 5xx counts,
+   latency, CPU queue depth, job states and webhook outcomes. Cross-check with
+   [the metrics contract](docs/API_CONTRACT.md#giám-sát-máy-chủ).
+
+Keep the JSON output, commit, test topology and redacted dashboard evidence
+together. A successful local run or service check does not certify this checklist.
+
 ## TTS-5 load and integration tests
 
 From the repository root, use Python 3.11+ with `requirements.txt` installed.
