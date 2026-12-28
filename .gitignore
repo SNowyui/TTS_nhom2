@@ -58,3 +58,5 @@ node_modules/
 .coverage
 .coverage.*
 htmlcov/
+.env.saas
+!.env.saas.example
