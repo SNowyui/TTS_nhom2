@@ -1,0 +1,50 @@
+name: Mini-SaaS integration
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  services:
+    name: PostgreSQL and Redis integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vieneu
+          POSTGRES_DB: vieneu
+          POSTGRES_PASSWORD: ci-only-${{ github.run_id }}
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U vieneu -d vieneu"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install integration clients
+        run: python -m pip install 'psycopg[binary]>=3.2,<4' 'redis>=5,<7'
+      - name: Exercise shared services with isolated test data
+        env:
+          VIENEU_DATABASE_URL: postgresql://vieneu:ci-only-${{ github.run_id }}@127.0.0.1:${{ job.services.postgres.ports[5432] }}/vieneu
+          VIENEU_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+        run: python tests/saas_services.py -v
