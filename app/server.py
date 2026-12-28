@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -78,6 +78,10 @@ from .japanese import (
 from .metrics import METRICS, MetricsMiddleware
 from .settings import CPU_PRECISIONS, DEFAULT_VOICE, Settings, environment_precision, read_settings, write_settings
 from .usage import CharacterQuotaExceeded, UsageMiddleware, UsageStore
+
+if TYPE_CHECKING:
+    from .postgres import PostgresAPIKeyStore
+    from .redis_limit import RedisRateLimiter
 
 log = logging.getLogger("vieneu.app")
 STATIC = Path(__file__).parent / "static"
@@ -202,11 +206,26 @@ if MODE == "server":
     if DEFAULT_RPM < 1:
         raise ValueError("VIENEU_DEFAULT_RPM must be positive")
 
-KEY_STORE = (
-    APIKeyStore(DATA, API_KEY, DEFAULT_RPM)
-    if MODE == "server"
-    else None
-)
+DATABASE_URL = os.getenv("VIENEU_DATABASE_URL", "").strip() if MODE == "server" else ""
+REDIS_URL = os.getenv("VIENEU_REDIS_URL", "").strip() if MODE == "server" else ""
+KEY_STORE = None
+REDIS_LIMITER = None
+if REDIS_URL:
+    from .redis_limit import RedisQuota, RedisRateLimiter
+
+    REDIS_LIMITER = RedisRateLimiter(REDIS_URL, ip_rpm=int(os.getenv("VIENEU_IP_RPM", "120")))
+
+if DATABASE_URL:
+    from .postgres import PostgresAPIKeyStore, PostgresUsageStore
+
+    KEY_STORE = PostgresAPIKeyStore(DATABASE_URL, API_KEY, DEFAULT_RPM)
+    usage_store = PostgresUsageStore(
+        DATABASE_URL, RedisQuota(REDIS_LIMITER.client) if REDIS_LIMITER else None,
+    )
+elif MODE == "server":
+    KEY_STORE = APIKeyStore(DATA, API_KEY, DEFAULT_RPM)
+    usage_store = UsageStore(DATA / "usage.db")
+
 
 def _japanese_status() -> dict:
     enabled = japanese_installed()
@@ -303,7 +322,8 @@ class ServerMiddleware:
         server_mode: bool,
         queue_limiter: CpuQueueLimiter,
         state: State,
-        key_store: APIKeyStore | None = None,
+        key_store: APIKeyStore | PostgresAPIKeyStore | None = None,
+        redis_limiter: RedisRateLimiter | None = None,
     ) -> None:
         self.app = app
         self.api_key = api_key.encode("utf-8")
@@ -311,7 +331,8 @@ class ServerMiddleware:
         self.queue_limiter = queue_limiter
         self.state = state
         self.key_store = key_store
-        self.rate_limiter = RateLimiter()
+        self.rate_limiter = redis_limiter or RateLimiter()
+        self.redis_limiter = redis_limiter
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not self.server_mode:
@@ -341,10 +362,20 @@ class ServerMiddleware:
             supplied = headers.get(b"x-api-key", b"")
 
             if self.key_store is not None:
-                if self.key_store.has_any_auth() or ADMIN_KEY:
-                    client = self.key_store.authenticate(
-                        supplied.decode("utf-8", errors="replace")
-                    )
+                # PostgreSQL deployments require a valid key even before the first
+                # client is provisioned. A database outage must not disable auth.
+                if DATABASE_URL or ADMIN_KEY or self.key_store.has_any_auth():
+                    raw = supplied.decode("utf-8", errors="replace")
+                    try:
+                        if DATABASE_URL:
+                            client = await asyncio.to_thread(self.key_store.authenticate, raw)
+                        else:
+                            client = self.key_store.authenticate(raw)
+                    except APIKeyStoreUnavailable:
+                        await JSONResponse({"detail": "API key store unavailable"}, status_code=503)(
+                            scope, receive, send
+                        )
+                        return
 
                     if client is None:
                         await JSONResponse(
@@ -358,9 +389,21 @@ class ServerMiddleware:
                     state["client_id"] = client.client_id
                     state["client"] = client
 
-                    decision = self.rate_limiter.check(
-                        client.client_id, client.rate_limit_rpm
-                    )
+                    if self.redis_limiter is not None:
+                        # Uvicorn resolves forwarded addresses only for trusted proxies.
+                        peer = scope.get("client")
+                        try:
+                            decision = await asyncio.to_thread(
+                                self.redis_limiter.check, client.client_id, client.rate_limit_rpm,
+                                peer[0] if peer else "unknown",
+                            )
+                        except OSError:
+                            await JSONResponse({"detail": "Rate limiter unavailable"}, status_code=503)(
+                                scope, receive, send
+                            )
+                            return
+                    else:
+                        decision = self.rate_limiter.check(client.client_id, client.rate_limit_rpm)
 
                     rate_headers = self.rate_limiter.headers(decision)
 
@@ -376,6 +419,12 @@ class ServerMiddleware:
                         return
 
                     required = self._required_scope(path, method)
+                    if required == "voices:clone" and not client.allow_clone:
+                        await JSONResponse(
+                            {"detail": "Plan does not allow voice cloning", "code": "plan_restricted"},
+                            status_code=403, headers=rate_headers,
+                        )(scope, receive, send)
+                        return
                     if required is not None and required not in client.scopes:
                         await JSONResponse(
                             {"detail": "API key lacks the required scope",
@@ -636,7 +685,7 @@ async def _expire_batches(batches: BatchManager, stop: asyncio.Event) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if MODE == "server" and not API_KEY:
+    if MODE == "server" and not DATABASE_URL and not ADMIN_KEY and not KEY_STORE.has_any_auth():
         log.warning(
             "Server mode is running without VIENEU_API_KEY. "
             "API authentication is disabled. "
@@ -674,6 +723,8 @@ async def lifespan(app: FastAPI):
         stop_cleanup.set()
         await cleanup
         await asyncio.to_thread(batches.close)
+        if REDIS_LIMITER is not None:
+            await asyncio.to_thread(REDIS_LIMITER.close)
         if runtime is not None:
             await asyncio.to_thread(runtime.close)
         if japanese_runtime is not None:
@@ -694,9 +745,9 @@ app.add_middleware(
     queue_limiter=CPU_QUEUE,
     state=STATE,
     key_store=KEY_STORE,
+    redis_limiter=REDIS_LIMITER,
 )
 if MODE == "server":
-    usage_store = UsageStore(DATA / "usage.db")
     app.add_middleware(UsageMiddleware, store=usage_store)
 
 app.add_middleware(
@@ -828,6 +879,7 @@ def _epoch(value: datetime | None) -> float | None:
 
 class CreateAPIKeyRequest(BaseModel):
     client_id: str = Field(min_length=1, max_length=128)
+    plan_id: Literal["free", "pro"] | None = None
     project: str = "default"
     rate_limit_rpm: int | None = Field(default=None, gt=0)
     scopes: list[KeyScope] | None = None
@@ -846,15 +898,10 @@ def _issued_key(raw_key: str, record: dict, *, status_code: int) -> JSONResponse
 if MODE == "server":
     @app.post("/api/admin/keys", status_code=201)
     def create_api_key(body: CreateAPIKeyRequest):
+        if body.plan_id is not None and not DATABASE_URL:
+            raise HTTPException(400, "plan_id requires PostgreSQL")
         try:
-            raw_key, record = KEY_STORE.create_key(
-                client_id=body.client_id,
-                project=body.project,
-                rate_limit_rpm=body.rate_limit_rpm,
-                scopes=body.scopes,
-                daily_char_quota=body.daily_char_quota,
-                monthly_char_quota=body.monthly_char_quota,
-            )
+            raw_key, record = KEY_STORE.create_key(**body.model_dump(exclude_none=True))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
@@ -892,7 +939,10 @@ if MODE == "server":
         lower, upper = _epoch(start), _epoch(end)
         if lower is not None and upper is not None and lower >= upper:
             raise HTTPException(400, "start must precede end")
-        return usage_store.summary(client_id, lower, upper)
+        try:
+            return usage_store.summary(client_id, lower, upper)
+        except (OSError, sqlite3.Error) as exc:
+            raise HTTPException(503, "Usage store unavailable") from exc
 
     @app.get("/api/metrics")
     def metrics_endpoint(request: Request):
@@ -1228,7 +1278,11 @@ def create_batch(
     if reference is None:
         raise HTTPException(400, "unknown voice")
     document = _document(file, text)
-    _track_text(request, sum(len(s.text) for s in document.segments), voice, "ja" if japanese else "vi")
+    chars = sum(len(s.text) for s in document.segments)
+    client = getattr(request.state, "client", None) if request is not None else None
+    if client is not None and client.max_batch_chars is not None and chars > client.max_batch_chars:
+        raise HTTPException(413, "Batch exceeds the plan character limit")
+    _track_text(request, chars, voice, "ja" if japanese else "vi")
     _reserve_text_quota(request)
     if japanese:
         runtime = _japanese_runtime()

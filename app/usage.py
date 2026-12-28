@@ -6,15 +6,20 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .auth import ClientRecord
+
+if TYPE_CHECKING:
+    from .postgres import PostgresUsageStore
+    from .redis_limit import RedisQuota
 
 log = logging.getLogger("vieneu.app.usage")
 RETENTION_SECONDS = 90 * 86400
@@ -26,6 +31,7 @@ class Usage:
     voice: str | None = None
     lang: str | None = None
     started_at: float | None = None
+    reserved_keys: tuple[str, ...] = ()
 
 
 class CharacterQuotaExceeded(Exception):
@@ -35,15 +41,76 @@ class CharacterQuotaExceeded(Exception):
         self.reset_at = reset_at
 
 
-class UsageStore:
+class QuotaReservations:
+    """Share UTC windows across storage backends, with optional Redis admission."""
+
+    def __init__(self, shared_quota: RedisQuota | None = None) -> None:
+        self._shared_quota = shared_quota
+        self._lock = threading.Lock()
+        self._pending: dict[str, dict[int, tuple[float, int]]] = {}
+
+    def _used_chars(self, client_id: str, lower: float, upper: float) -> int:
+        raise NotImplementedError
+
+    def reserve_quota(self, client: ClientRecord, usage: Usage) -> None:
+        """Count in-flight work alongside committed usage in the same UTC periods."""
+        monthly = client.monthly_char_quota
+        daily = client.daily_char_quota
+        if not usage.text_chars or (monthly is None and daily is None):
+            return
+
+        timestamp = usage.started_at if usage.started_at is not None else time.time()
+        day = datetime.fromtimestamp(timestamp, timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0,
+        )
+        month = day.replace(day=1)
+        windows = (
+            ("monthly", monthly, month, (month + timedelta(days=32)).replace(day=1)),
+            ("daily", daily, day, day + timedelta(days=1)),
+        )
+        if self._shared_quota is not None:
+            self._shared_quota.reserve(client.client_id, usage, windows, self._used_chars)
+            return
+        with self._lock:
+            pending = self._pending.get(client.client_id, {})
+            for period, limit, start, end in windows:
+                if limit is None:
+                    continue
+                lower, upper = start.timestamp(), end.timestamp()
+                used = self._used_chars(client.client_id, lower, upper)
+                reserved = sum(chars for at, chars in pending.values() if lower <= at < upper)
+                if used + reserved + usage.text_chars > limit:
+                    raise CharacterQuotaExceeded(period, upper)
+            self._pending.setdefault(client.client_id, {})[id(usage)] = (timestamp, usage.text_chars)
+
+    @contextmanager
+    def _recording(self, client_id: str, usage: Usage, status_code: int):
+        if self._shared_quota is not None:
+            try:
+                yield
+            finally:
+                if not 200 <= status_code < 300:
+                    self._shared_quota.refund(usage)
+            return
+        with self._lock:
+            try:
+                yield
+            finally:
+                pending = self._pending.get(client_id)
+                if pending is not None:
+                    pending.pop(id(usage), None)
+                    if not pending:
+                        del self._pending[client_id]
+
+
+class UsageStore(QuotaReservations):
     """Each operation owns its connection. SQLite also serializes other processes."""
 
     def __init__(self, path: Path):
+        super().__init__()
         self.path = path
-        self._lock = threading.Lock()
         self._initialized = False
         self._next_cleanup = 0.0
-        self._pending: dict[str, dict[int, tuple[float, int]]] = {}
 
     def _connect(self) -> sqlite3.Connection:
         if not self._initialized:
@@ -65,63 +132,31 @@ class UsageStore:
             self._initialized = True
         return sqlite3.connect(self.path)
 
-    def reserve_quota(self, client: ClientRecord, usage: Usage) -> None:
-        """Count in-flight work alongside committed usage in this server process."""
-        monthly = client.monthly_char_quota
-        daily = client.daily_char_quota
-        if not usage.text_chars or (monthly is None and daily is None):
-            return
-
-        timestamp = usage.started_at if usage.started_at is not None else time.time()
-        day = datetime.fromtimestamp(timestamp, timezone.utc).replace(
-            hour=0, minute=0, second=0, microsecond=0,
-        )
-        month = day.replace(day=1)
-        windows = (
-            ("monthly", monthly, month, (month + timedelta(days=32)).replace(day=1)),
-            ("daily", daily, day, day + timedelta(days=1)),
-        )
-        with self._lock, closing(self._connect()) as db:
-            pending = self._pending.get(client.client_id, {})
-            for period, limit, start, end in windows:
-                if limit is None:
-                    continue
-                lower, upper = start.timestamp(), end.timestamp()
-                used = db.execute(
-                    """SELECT COALESCE(SUM(text_chars), 0) FROM usage
-                       WHERE client_id = ? AND timestamp >= ? AND timestamp < ?
-                       AND status_code BETWEEN 200 AND 299""",
-                    (client.client_id, lower, upper),
-                ).fetchone()[0]
-                reserved = sum(chars for at, chars in pending.values() if lower <= at < upper)
-                if used + reserved + usage.text_chars > limit:
-                    raise CharacterQuotaExceeded(period, upper)
-            self._pending.setdefault(client.client_id, {})[id(usage)] = (timestamp, usage.text_chars)
+    def _used_chars(self, client_id: str, lower: float, upper: float) -> int:
+        with closing(self._connect()) as db:
+            return db.execute(
+                """SELECT COALESCE(SUM(text_chars), 0) FROM usage
+                   WHERE client_id = ? AND timestamp >= ? AND timestamp < ?
+                   AND status_code BETWEEN 200 AND 299""",
+                (client_id, lower, upper),
+            ).fetchone()[0]
 
     def record(self, timestamp: float, client_id: str, endpoint: str,
                status_code: int, latency_ms: float, usage: Usage) -> None:
         # Use the final response status, including failed or interrupted streams.
         chars = usage.text_chars if 200 <= status_code < 300 else 0
-        with self._lock:
-            try:
-                with closing(self._connect()) as db, db:
-                    db.execute(
-                        """INSERT INTO usage
-                           (timestamp, client_id, endpoint, status_code, latency_ms, text_chars, voice, lang)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                        (timestamp, client_id, endpoint, status_code, latency_ms,
-                         chars, usage.voice, usage.lang),
-                    )
-                    now = time.time()
-                    if now >= self._next_cleanup:
-                        db.execute("DELETE FROM usage WHERE timestamp < ?", (now - RETENTION_SECONDS,))
-                        self._next_cleanup = now + 3600
-            finally:
-                pending = self._pending.get(client_id)
-                if pending is not None:
-                    pending.pop(id(usage), None)
-                    if not pending:
-                        del self._pending[client_id]
+        with self._recording(client_id, usage, status_code), closing(self._connect()) as db, db:
+            db.execute(
+                """INSERT INTO usage
+                   (timestamp, client_id, endpoint, status_code, latency_ms, text_chars, voice, lang)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (timestamp, client_id, endpoint, status_code, latency_ms,
+                 chars, usage.voice, usage.lang),
+            )
+            now = time.time()
+            if now >= self._next_cleanup:
+                db.execute("DELETE FROM usage WHERE timestamp < ?", (now - RETENTION_SECONDS,))
+                self._next_cleanup = now + 3600
 
     def summary(self, client_id: str | None, start: float | None, end: float | None) -> dict:
         cutoff = time.time() - RETENTION_SECONDS
@@ -148,7 +183,7 @@ class UsageStore:
 class UsageMiddleware:
     """Measure through the last response frame, including auth and queue failures."""
 
-    def __init__(self, app: ASGIApp, store: UsageStore):
+    def __init__(self, app: ASGIApp, store: UsageStore | PostgresUsageStore):
         self.app = app
         self.store = store
 
