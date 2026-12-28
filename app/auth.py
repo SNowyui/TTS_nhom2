@@ -33,13 +33,25 @@ class ClientRecord:
     scopes: tuple[KeyScope, ...] = DEFAULT_SCOPES
     daily_char_quota: int | None = None
     monthly_char_quota: int | None = None
+    plan_id: str | None = None
+    allow_clone: bool = True
+    max_batch_chars: int | None = None
 
 
 def hash_api_key(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 
-def _scopes(values: list[KeyScope] | None) -> list[KeyScope]:
+def validate_client_id(client_id: str) -> str:
+    cid = client_id.strip()
+    if not cid or len(cid) > 128 or not cid.isascii() or "\0" in cid:
+        raise ValueError("client_id must be non-empty ASCII up to 128 chars")
+    if cid == "legacy":
+        raise ValueError("client_id 'legacy' is reserved")
+    return cid
+
+
+def validate_scopes(values: list[KeyScope] | None) -> list[KeyScope]:
     if values is None:
         return list(DEFAULT_SCOPES)
     if not isinstance(values, list) or any(scope not in DEFAULT_SCOPES for scope in values):
@@ -124,7 +136,7 @@ class APIKeyStore:
 
                     items[key_hash] = {
                         **row,
-                        "scopes": _scopes(row.get("scopes")),
+                        "scopes": validate_scopes(row.get("scopes")),
                         "daily_char_quota": _quota(row.get("daily_char_quota")),
                         "monthly_char_quota": _quota(row.get("monthly_char_quota")),
                     }
@@ -159,11 +171,7 @@ class APIKeyStore:
         *, scopes: list[KeyScope] | None = None, daily_char_quota: int | None = None,
         monthly_char_quota: int | None = None,
     ) -> tuple[str, dict]:
-        cid = client_id.strip()
-        if not cid or len(cid) > 128 or not cid.isascii():
-            raise ValueError("client_id must be non-empty ASCII up to 128 chars")
-        if cid == "legacy":
-            raise ValueError("client_id 'legacy' is reserved")
+        cid = validate_client_id(client_id)
 
         with self._lock:
             for item in self._items.values():
@@ -182,7 +190,7 @@ class APIKeyStore:
                 "status": "active",
                 "rate_limit_rpm": rpm,
                 "created_at": datetime.now(timezone.utc).isoformat(),
-                "scopes": _scopes(scopes),
+                "scopes": validate_scopes(scopes),
                 "daily_char_quota": _quota(daily_char_quota),
                 "monthly_char_quota": _quota(monthly_char_quota),
             }

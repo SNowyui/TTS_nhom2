@@ -10,7 +10,10 @@ Hợp đồng cho Desktop và Internal TTS Microservice. Ví dụ dùng `http://
 | `VIENEU_DATA_DIR` | Ghi đè thư mục dữ liệu. Đường dẫn tương đối tính từ thư mục làm việc. Mặc định là `data/` trong checkout khi chạy từ mã nguồn hoặc `%LOCALAPPDATA%\VieNeuTTS` trong bản đóng gói. Dữ liệu gồm `user_voices.json`, `api_keys.json`, `usage.db`, tệp tạm và model do bản thin tải xuống. |
 | `VIENEU_API_KEY` | Key client dùng chung trước đây, tiếp tục gửi qua `X-API-Key`. Server ghi nhận key này dưới client ID `legacy`. |
 | `VIENEU_ADMIN_KEY` | Key quản trị trong server mode, gửi qua `X-Admin-Key`. Nếu bỏ trống, các endpoint quản trị trong server mode trả `403`. |
-| `VIENEU_DEFAULT_RPM` | Hạn mức mặc định mỗi client trong server mode, nhận số nguyên dương. Mặc định `60` lượt/phút và áp dụng cho key `legacy`. Có thể đặt riêng `rate_limit_rpm` khi tạo key client. |
+| `VIENEU_DEFAULT_RPM` | Hạn mức mặc định của khóa cục bộ và khóa `legacy`, mặc định `60` lượt/phút. |
+| `VIENEU_DATABASE_URL` | Chế độ server dùng PostgreSQL cho khóa, gói và lịch sử. Khi bỏ trống, dùng JSON và SQLite. |
+| `VIENEU_REDIS_URL` | Chế độ server dùng Redis cho giới hạn lượt theo client và IP. Khi có cả PostgreSQL, Redis còn dùng chung hạn mức ký tự giữa các API. |
+| `VIENEU_IP_RPM` | Số lượt tối đa trong 60 giây mỗi IP khi bật Redis. Mặc định `120`, phải là số nguyên dương. |
 | `VIENEU_CORS_ORIGINS` | Danh sách origin trình duyệt được phép, phân cách bằng dấu phẩy (ví dụ `https://app.example,https://admin.example`). Mặc định rỗng, không cho phép cross-origin. Không thêm dấu `/` sau hostname. |
 | `VIENEU_CPU_QUEUE_SIZE` | Số request được chờ ngoài một request CPU đang chạy; mặc định `4`, nhận số nguyên không âm. `POST /api/speech`, `POST /api/voices` và `POST /api/batch` dùng chung giới hạn này trong server mode trên CPU. Hết chỗ trả `429` và `Retry-After: 1`. Giá trị `0` cho phép một tác vụ CPU đang giữ suất. |
 | `VIENEU_WEBHOOK_ORIGINS` | Danh sách origin đích cho batch webhook, phân cách bằng dấu phẩy. Ví dụ `https://learning.example,http://worker:9000`. Chế độ desktop cũng chấp nhận đích loopback. |
@@ -48,24 +51,26 @@ xác thực và reverse proxy có TLS.
 
 ## API key và quản trị
 
-Trong `server` mode, xác thực client được bật khi có `VIENEU_API_KEY`, có `VIENEU_ADMIN_KEY` hoặc kho key đã có bản ghi. Gửi key client qua `X-API-Key` cho các API thông thường. Key thiếu, sai hoặc đã thu hồi trả `401` với `WWW-Authenticate: ApiKey`. `/api/health` và CORS preflight được truy cập công khai. Chế độ `desktop` dùng luồng gọi API cục bộ và các endpoint quản trị trả `404`.
+Trong `server` mode, xác thực client được bật khi cấu hình PostgreSQL, có `VIENEU_API_KEY`, có `VIENEU_ADMIN_KEY` hoặc kho key đã có bản ghi. Gửi key client qua `X-API-Key` cho các API thông thường. Key thiếu, sai hoặc đã thu hồi trả `401` với `WWW-Authenticate: ApiKey`. `/api/health` và CORS preflight được truy cập công khai. Chế độ `desktop` bỏ qua cấu hình PostgreSQL và Redis. Các endpoint quản trị trên Desktop trả `404`.
 
 Gửi `X-Admin-Key` cho các thao tác dưới đây. Key quản trị lấy từ `VIENEU_ADMIN_KEY`. Key quản trị thiếu, sai hoặc chưa được cấu hình trả `403` trên server.
 
 | Endpoint | Yêu cầu và phản hồi |
 | --- | --- |
 | `GET /api/metrics` | Trả metrics dạng Prometheus text; dùng `?format=json` hoặc `Accept: application/json` để nhận JSON. Giới hạn tối đa 1.000 `client_id` riêng biệt; client vượt ngưỡng được gộp thành `other`. |
-| `POST /api/admin/keys` | JSON gồm `client_id` và các trường tùy chọn `project` (mặc định `default`), `rate_limit_rpm`, `scopes`, `daily_char_quota`, `monthly_char_quota`. Trả `201` với `api_key` và thông tin client, kèm `Cache-Control: no-store`. |
+| `POST /api/admin/keys` | JSON gồm `client_id`, tùy chọn `project` (mặc định `default`) và `scopes`. Với PostgreSQL, gửi thêm `plan_id` (`free` mặc định hoặc `pro`). Với JSON cục bộ, có thể đặt riêng `rate_limit_rpm`, `daily_char_quota`, `monthly_char_quota`. Trả `201` với `api_key` và thông tin client, kèm `Cache-Control: no-store`. |
 | `GET /api/admin/keys` | Trả `200` với `{"keys": [...]}`. Mỗi mục gồm `client_id`, `project`, `status`, `rate_limit_rpm`, `created_at`, `scopes`, `daily_char_quota` và `monthly_char_quota`. |
 | `POST /api/admin/keys/{client_id}/rotate` | Gửi yêu cầu không có body. Trả `200` với `api_key` mới và thông tin client, kèm `Cache-Control: no-store`. Client chưa có trong kho trả `404`. Client đã bị thu hồi trả `409`. |
 | `POST /api/admin/keys/{client_id}/revoke` | Trả `200` với thông tin client và `status: "revoked"`. Client chưa có trong kho trả `404`. |
 | `GET /api/admin/usage` | Trả thống kê sử dụng. Xem mục [Thống kê sử dụng](#thống-kê-sử-dụng). |
 
-`client_id` dùng ASCII, dài tối đa 128 ký tự và phải khác rỗng sau khi cắt khoảng trắng. ID đã có hoặc ID dành riêng `legacy` trả `400` khi tạo key. Giá trị `api_key` chỉ xuất hiện trong phản hồi tạo hoặc xoay key. `DATA/api_keys.json` lưu bản băm SHA-256 cùng thông tin client. Key `legacy` được cấu hình và thay thế qua `VIENEU_API_KEY`.
+`client_id` dùng ASCII, dài tối đa 128 ký tự và phải khác rỗng sau khi cắt khoảng trắng. ID đã có hoặc ID dành riêng `legacy` trả `400` khi tạo key. Giá trị `api_key` chỉ xuất hiện trong phản hồi tạo hoặc xoay key. Kho JSON hoặc PostgreSQL lưu bản băm SHA-256 cùng thông tin client. Key `legacy` được cấu hình và thay thế qua `VIENEU_API_KEY`.
+
+Với [PostgreSQL và Redis](saas/README.md), ví dụ tạo khóa là `{"client_id":"demo-01","plan_id":"free","scopes":["tts","batch"]}`. Các bản ghi công khai có thêm `plan_id` (`null` cho `legacy`). Đặt giới hạn riêng khác `null` khi dùng PostgreSQL hoặc gửi gói khi dùng JSON trả `400`. Gói không hợp lệ trả `422`. Nếu gói không cho nhân bản giọng, các thao tác cần `voices:clone` trả `403 plan_restricted`. Tạo Batch vượt `max_batch_chars` trả `413`. Lỗi truy cập kho khóa hoặc bộ giới hạn trả `503`.
 
 Máy chủ tiếp tục phục vụ trong khi xoay key. Sau khi xoay thành công, yêu cầu mới dùng key cũ trả `401`. Key mới giữ nguyên `client_id`, quyền, quota, giới hạn RPM và mức sử dụng đã ghi nhận. Nếu kho key không lưu được thay đổi, API trả `503` và key hiện tại vẫn có hiệu lực.
 
-Lệnh dưới đây tạo key cho dịch vụ chỉ dùng Speech, với quota 10.000 ký tự mỗi ngày và 200.000 ký tự mỗi tháng.
+Khi dùng kho JSON, lệnh dưới đây tạo key cho dịch vụ chỉ dùng Speech, với quota 10.000 ký tự mỗi ngày và 200.000 ký tự mỗi tháng.
 
 ```bash
 curl --fail-with-body -X POST http://127.0.0.1:8765/api/admin/keys \
@@ -99,9 +104,9 @@ Key hợp lệ thiếu quyền nhận `403`. Ví dụ khi gọi Speech với key
 
 ### Quota ký tự
 
-`daily_char_quota` và `monthly_char_quota` nhận số nguyên không âm. Bỏ qua hoặc gửi `null` để bỏ giới hạn tương ứng. Giá trị `0` chặn yêu cầu sử dụng ký tự trong kỳ. Quota ngày đặt lại lúc `00:00` UTC, quota tháng đặt lại lúc `00:00` UTC ngày đầu tháng.
+`daily_char_quota` và `monthly_char_quota` nhận số nguyên không âm. Khi dùng kho JSON, bỏ qua hoặc gửi `null` để bỏ giới hạn tương ứng. Khi dùng PostgreSQL, hai giá trị lấy từ gói. Giá trị `0` chặn yêu cầu sử dụng ký tự trong kỳ. Quota ngày đặt lại lúc `00:00` UTC, quota tháng đặt lại lúc `00:00` UTC ngày đầu tháng.
 
-Speech và Batch dùng chung quota theo `client_id`. Speech tính độ dài văn bản sau khi cắt khoảng trắng đầu cuối và ghi nhận khi phản hồi `2xx` hoàn tất. Batch tính tổng độ dài các đoạn đã phân tích và ghi nhận khi tạo job trả `202`. Kỳ quota được xác định theo thời điểm bắt đầu yêu cầu. Các lượt đang xử lý được giữ trước quota trong cùng tiến trình server. Xem [Lỗi chung](#lỗi-chung) để phân biệt phản hồi vượt quota với các mã `429` khác.
+Speech và Batch dùng chung quota theo `client_id`. Speech tính độ dài văn bản sau khi cắt khoảng trắng đầu cuối và ghi nhận khi phản hồi `2xx` hoàn tất. Batch tính tổng độ dài các đoạn đã phân tích và ghi nhận khi tạo job trả `202`. Kỳ quota được xác định theo thời điểm bắt đầu yêu cầu. Khi có cả PostgreSQL và Redis, máy chủ giữ chỗ đồng thời cho cả hai kỳ qua Redis và hoàn lại khi yêu cầu thất bại. Các cấu hình khác giữ chỗ trong từng tiến trình. Xem [Lỗi chung](#lỗi-chung) để phân biệt các mã `429`.
 
 ## Giám sát máy chủ
 
@@ -113,7 +118,7 @@ trả `404`. Xem [cách cấu hình Prometheus](../README.md#prometheus-scraping
 - Dùng `?format=json` hoặc `Accept: application/json` để đọc cùng số liệu bằng JSON.
 - Các bộ đếm trong bộ nhớ bắt đầu lại khi tiến trình khởi động lại. Việc đọc
   metrics không tự tăng bộ đếm HTTP của metrics. Dùng `/api/admin/usage` khi
-  cần thống kê ký tự theo khoảng thời gian từ SQLite.
+  cần thống kê ký tự theo khoảng thời gian từ SQLite hoặc PostgreSQL.
 
 | Trường JSON | Dữ liệu Prometheus | Cách đọc |
 | --- | --- | --- |
@@ -278,7 +283,7 @@ CORS cho phép các origin trong `VIENEU_CORS_ORIGINS`. Trình duyệt có thể
 
 | Nguyên nhân HTTP `429` | Dấu hiệu | Cách thử lại |
 | --- | --- | --- |
-| Client hết lượt gọi theo cửa sổ trượt 60 giây | `{"detail":"Rate limit exceeded","code":"rate_limit_exceeded"}`, `X-RateLimit-Remaining: 0` | Chờ số giây trong `Retry-After`. |
+| Client hoặc IP (khi dùng Redis) hết lượt trong cửa sổ trượt 60 giây | `{"detail":"Rate limit exceeded","code":"rate_limit_exceeded"}`, `X-RateLimit-Remaining: 0` | Chờ số giây trong `Retry-After`. |
 | Yêu cầu Speech hoặc Batch vượt quota ký tự | `{"detail":"Character quota exceeded","code":"character_quota_exceeded","period":"daily"}`. `period` là `daily` hoặc `monthly`. | `Retry-After` là số giây đến khi kỳ quota bị vượt đặt lại. Giảm số ký tự nếu riêng yêu cầu đã lớn hơn quota. |
 | Hết suất CPU | `{"detail":"CPU request queue is full"}` | Thử lại theo `Retry-After: 1`. Speech, Clone Voice và Batch dùng chung số suất CPU. |
 

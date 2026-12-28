@@ -1,0 +1,73 @@
+{
+  "plans": [
+    {
+      "id": "free",
+      "display_name": "Free",
+      "rate_limit_rpm": 5,
+      "daily_char_quota": 1000,
+      "monthly_char_quota": 10000,
+      "allow_clone": false,
+      "max_batch_chars": 1000
+    },
+    {
+      "id": "pro",
+      "display_name": "Pro",
+      "rate_limit_rpm": 60,
+      "daily_char_quota": 100000,
+      "monthly_char_quota": 1000000,
+      "allow_clone": true,
+      "max_batch_chars": 50000
+    }
+  ],
+  "list_keys": {
+    "keys": [
+      {
+        "client_id": "demo-01",
+        "project": "nhom2",
+        "status": "active",
+        "plan_id": "free",
+        "rate_limit_rpm": 5,
+        "scopes": [
+          "tts",
+          "batch"
+        ],
+        "daily_char_quota": 1000,
+        "monthly_char_quota": 10000,
+        "created_at": "2026-12-28T02:00:00Z"
+      }
+    ]
+  },
+  "quota_error": {
+    "detail": "Character quota exceeded",
+    "code": "character_quota_exceeded",
+    "period": "daily"
+  },
+  "change_plan_request": {
+    "plan_id": "pro"
+  },
+  "change_plan_response": {
+    "client_id": "demo-01",
+    "project": "nhom2",
+    "status": "active",
+    "plan_id": "pro",
+    "rate_limit_rpm": 60,
+    "scopes": [
+      "tts",
+      "batch"
+    ],
+    "daily_char_quota": 100000,
+    "monthly_char_quota": 1000000,
+    "created_at": "2026-12-28T02:00:00Z"
+  },
+  "batch_ready": {
+    "id": "0123456789abcdef0123456789abcdef",
+    "state": "ready",
+    "completed": 2,
+    "total": 2,
+    "overflow_cues": 1,
+    "error": null,
+    "cancel_requested": false,
+    "result_url": "https://storage.example.invalid/vieneu-audio/demo-01/0123456789abcdef0123456789abcdef/result.mp3?demo=1",
+    "expires_in": 300
+  }
+}
