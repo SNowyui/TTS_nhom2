@@ -96,6 +96,30 @@ class MetricsTests(unittest.TestCase):
         other = next(item for item in requests if item["client_id"] == "other")
         self.assertEqual(other["count"], 1)
 
+    def test_prometheus_can_omit_client_id_labels_without_changing_json(self):
+        metrics = Metrics(include_client_id_label=False)
+        metrics.record_request("/api/speech", 200, "client-a", 0.1)
+        metrics.record_request("/api/speech", 200, "client-b", 0.2)
+        metrics.record_request("/api/speech", 429, "client-a", 0.1)
+        metrics.record_request("/api/speech", 429, "client-b", 0.2)
+
+        prometheus = metrics.to_prometheus()
+        self.assertNotIn("client_id=", prometheus)
+        self.assertIn(
+            'http_requests_total{endpoint="/api/speech",status_code="200"} 2',
+            prometheus,
+        )
+        self.assertIn(
+            'http_requests_429_total{endpoint="/api/speech"} 2',
+            prometheus,
+        )
+
+        snapshot = metrics.snapshot()
+        self.assertEqual(
+            {item["client_id"] for item in snapshot["requests"]},
+            {"client-a", "client-b"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
