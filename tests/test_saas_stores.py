@@ -46,6 +46,8 @@ class ModeTests(unittest.TestCase):
         self.assertIsNone(api.KEY_STORE)
         self.assertIsNone(api.REDIS_LIMITER)
         self.assertEqual(TestClient(api.app).get("/api/admin/keys").status_code, 404)
+        self.assertEqual(TestClient(api.app).post("/api/admin/keys/test/plan",
+                         json={"plan_id": "pro"}).status_code, 404)
 
     def test_local_server_keeps_custom_limits(self):
         api = load_server(self)
@@ -54,6 +56,21 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(api.KEY_STORE.authenticate(key).daily_char_quota, 50)
         self.assertTrue((api.DATA / "api_keys.json").is_file())
         self.assertIsNone(api.REDIS_LIMITER)
+        response = TestClient(api.app).post("/api/admin/keys/test/plan",
+                        headers={"X-Admin-Key": "test-admin"}, json={"plan_id": "pro"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(api.KEY_STORE.authenticate(key).rate_limit_rpm, 7)
+
+    def test_local_rate_retry_after_downgrade(self):
+        from app.rate_limit import RateLimiter
+
+        limiter = RateLimiter(window_seconds=60)
+        with patch("app.rate_limit.time.time", side_effect=[1, 2, 6, 10, 62, 66]):
+            for _ in range(3):
+                self.assertTrue(limiter.check("one", 5).allowed)
+            self.assertEqual(limiter.check("one", 1).retry_after, 56)
+            self.assertFalse(limiter.check("one", 1).allowed)
+            self.assertTrue(limiter.check("one", 1).allowed)
 
 
 @unittest.skipUnless(PG, "Set VIENEU_TEST_DATABASE_URL for isolated PostgreSQL tests")
@@ -175,10 +192,81 @@ class PostgresTests(unittest.TestCase):
         self.assertEqual(denied.json()["code"], "character_quota_exceeded")
         self.assertGreater(int(denied.headers["Retry-After"]), 0)
         self.db.execute("ALTER TABLE api_keys RENAME TO offline_keys")
+        self.assertEqual(c.post("/api/admin/keys/one/plan", headers=admin,
+                                json={"plan_id": "pro"}).status_code, 503)
         self.assertEqual(c.get("/api/status", headers=k).status_code, 503)
         self.assertEqual(c.get("/api/admin/keys", headers=admin).status_code, 503)
         self.assertFalse((api.DATA / "api_keys.json").exists())
         self.assertFalse((api.DATA / "usage.db").exists())
+
+    def test_change_plan_validation_and_revoked_key(self):
+        server = load_server(self, VIENEU_DATABASE_URL=self.url, VIENEU_API_KEY="legacy-test")
+        client = TestClient(server.app)
+        raw, record = self.first.create_key("one", scopes=["tts"])
+        path = "/api/admin/keys/one/plan"
+        admin = {"X-Admin-Key": "test-admin"}
+        pro = {"plan_id": "pro"}
+        self.assertEqual(client.post(path, headers={"X-API-Key": raw}, json=pro).status_code, 403)
+        for invalid in ({}, {"plan_id": "other"}, {"plan_id": None}):
+            self.assertEqual(client.post(path, headers=admin, json=invalid).status_code, 422)
+        for cid in ("unknown", "legacy"):
+            self.assertEqual(client.post(f"/api/admin/keys/{cid}/plan", headers=admin,
+                                         json=pro).status_code, 404)
+        self.assertEqual(self.first.list_keys(), [record])
+        self.first.revoke_key("one")
+        self.assertEqual(client.post(path, headers=admin, json=pro).status_code, 409)
+        self.assertEqual(self.first.list_keys(), [{**record, "status": "revoked"}])
+
+    @unittest.skipUnless(REDIS, "Set VIENEU_TEST_REDIS_URL for shared plan limits")
+    def test_change_plan_applies_to_next_request_on_another_replica(self):
+        cid = uuid4().hex
+        peer = "test-" + cid
+        settings = dict(VIENEU_DATABASE_URL=self.url, VIENEU_REDIS_URL=REDIS)
+        writer, reader = (load_server(self, **settings) for _ in range(2))
+        reader.STATE.state = "ready"
+        reader.STATE.runtime = Mock()
+        reader.STATE.runtime.resolve_voice.return_value = "test"
+        reader.STATE.runtime.synth.return_value = np.zeros(12, dtype=np.float32)
+        a, b = (TestClient(api.app, client=(peer, 6510)) for api in (writer, reader))
+        redis = reader.REDIS_LIMITER.client
+        self.addCleanup(redis.delete, "rl:" + cid, "rl:ip:" + peer)
+        admin = {"X-Admin-Key": "test-admin"}
+        key, free = self.first.create_key(cid, scopes=["tts"])
+        auth = {"X-API-Key": key}
+        path = f"/api/admin/keys/{cid}/plan"
+
+        def change(plan):
+            response = a.post(path, headers=admin, json={"plan_id": plan})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        def speak(n):
+            return b.post("/api/speech", headers=auth,
+                          json={"text": "a" * n, "voice": "test", "stream": False})
+
+        self.assertEqual(speak(1000).status_code, 200)
+        self.addCleanup(redis.delete, *redis.scan_iter(match=f"quota:{cid}:*"))
+        self.assertEqual(speak(1).json()["code"], "character_quota_exceeded")
+        pro = {**free, "plan_id": "pro", "rate_limit_rpm": 60, "daily_char_quota": 100000,
+               "monthly_char_quota": 1000000}
+        self.assertEqual(change("pro"), pro)
+        self.assertEqual(change("pro"), pro)
+        self.assertEqual(b.get("/api/admin/keys", headers=admin).json()["keys"], [pro])
+        self.assertEqual(speak(1).status_code, 200)
+        self.assertEqual(change("free"), free)
+        denied = speak(1)
+        self.assertEqual(denied.status_code, 429)
+        self.assertEqual(denied.json()["code"], "character_quota_exceeded")
+        self.assertEqual(a.get("/api/status", headers=auth).status_code, 200)
+        denied = a.get("/api/status", headers=auth)
+        self.assertEqual(denied.status_code, 429)
+        self.assertEqual(denied.json()["code"], "rate_limit_exceeded")
+        self.assertEqual(change("pro"), pro)
+        self.assertEqual(a.get("/api/status", headers=auth).status_code, 200)
+        self.assertEqual(change("free"), free)
+        self.assertEqual(a.get("/api/status", headers=auth).json()["code"], "rate_limit_exceeded")
+        usage = b.get("/api/admin/usage", headers=admin, params={"client_id": cid})
+        self.assertEqual(usage.json()["total_chars"], 1001)
 
     @unittest.skipUnless(REDIS, "Set VIENEU_TEST_REDIS_URL for shared quota")
     def test_shared_quota_race_refund_and_cold_start(self):

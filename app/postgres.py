@@ -121,15 +121,30 @@ class PostgresAPIKeyStore:
             ))
         return result
 
+    @staticmethod
+    def _lock_active_key(db, client_id: str) -> bool:
+        row = db.execute(
+            "SELECT status FROM api_keys WHERE client_id = %s FOR UPDATE", (client_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        if row["status"] != "active":
+            raise RevokedAPIKey("Client key is revoked")
+        return True
+
+    def change_plan(self, client_id: str, plan_id: str) -> dict | None:
+        if plan_id not in ("free", "pro"):
+            raise ValueError("Unknown plan")
+        with _connection(self._url, APIKeyStoreUnavailable) as db:
+            if not self._lock_active_key(db, client_id):
+                return None
+            db.execute("UPDATE api_keys SET plan_id = %s WHERE client_id = %s", (plan_id, client_id))
+            return self._get(db, client_id)
+
     def rotate_key(self, client_id: str) -> tuple[str, dict] | None:
         with _connection(self._url, APIKeyStoreUnavailable) as db:
-            row = db.execute(
-                "SELECT status FROM api_keys WHERE client_id = %s FOR UPDATE", (client_id,),
-            ).fetchone()
-            if not row:
+            if not self._lock_active_key(db, client_id):
                 return None
-            if row["status"] != "active":
-                raise RevokedAPIKey("Client key is revoked")
             raw = "vn_" + secrets.token_urlsafe(32)
             db.execute(
                 "UPDATE api_keys SET key_hash = %s, rotated_at = now() WHERE client_id = %s",

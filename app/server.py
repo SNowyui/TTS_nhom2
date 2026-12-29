@@ -887,6 +887,10 @@ class CreateAPIKeyRequest(BaseModel):
     monthly_char_quota: int | None = Field(default=None, ge=0, strict=True)
 
 
+class ChangePlanRequest(BaseModel):
+    plan_id: Literal["free", "pro"]
+
+
 def _issued_key(raw_key: str, record: dict, *, status_code: int) -> JSONResponse:
     return JSONResponse(
         {"api_key": raw_key, **record},
@@ -910,6 +914,18 @@ if MODE == "server":
     @app.get("/api/admin/keys")
     def list_api_keys():
         return {"keys": KEY_STORE.list_keys()}
+
+    @app.post("/api/admin/keys/{client_id:path}/plan")
+    def change_api_key_plan(client_id: str, body: ChangePlanRequest):
+        if not DATABASE_URL:
+            raise HTTPException(400, "plan_id requires PostgreSQL")
+        try:
+            record = KEY_STORE.change_plan(client_id, body.plan_id)
+        except RevokedAPIKey as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if record is None:
+            raise HTTPException(404, "Client not found")
+        return record
 
     @app.post("/api/admin/keys/{client_id:path}/revoke")
     def revoke_api_key(client_id: str):

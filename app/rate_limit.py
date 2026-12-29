@@ -41,7 +41,8 @@ class RateLimiter:
                 bucket.popleft()
 
             if len(bucket) >= limit:
-                reset_at = bucket[0] + self.window_seconds
+                # After a downgrade, several earlier requests may need to expire.
+                reset_at = bucket[-limit] + self.window_seconds
                 retry_after = max(1, math.ceil(reset_at - now))
                 return RateLimitDecision(
                     allowed=False,
