@@ -1,0 +1,29 @@
+ARG VIENEU_CPU_IMAGE=vieneu-api-base:local
+FROM ${VIENEU_CPU_IMAGE}
+
+# Use the same CPU runtime and native libraries as the API image.
+USER root
+
+COPY requirements.txt requirements-saas.txt requirements-batch.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --retries 5 --timeout 60 -r requirements.txt -r requirements-batch.txt \
+    && pip check \
+    && python -c "import soundfile as sf; assert sf.check_format('MP3', 'MPEG_LAYER_III'); assert sf.check_format('OGG', 'VORBIS')"
+
+COPY app/ app/
+COPY worker.py .
+RUN if ! id -u vieneu >/dev/null 2>&1; then \
+        groupadd --gid 10001 vieneu && useradd --uid 10001 --gid vieneu --create-home vieneu; \
+    fi \
+    && mkdir -p /app/data /models/huggingface \
+    && chown vieneu:vieneu /app/data /models/huggingface
+ENV PYTHONUNBUFFERED=1 \
+    HOME=/home/vieneu \
+    HF_HOME=/models/huggingface \
+    VIENEU_DATA_DIR=/app/data \
+    VIENEU_WORKER_METRICS_HOST=0.0.0.0
+USER vieneu
+EXPOSE 8766
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=3).close()"]
+CMD ["python", "worker.py"]
