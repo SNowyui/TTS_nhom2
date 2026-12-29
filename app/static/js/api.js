@@ -118,25 +118,78 @@ async function apiFetch(url, options = {}) {
     );
   }
 
-  // Distinguish rate limiting from CPU queue overload
-  // Distinguish rate limiting from CPU queue overload
   if (res.status === 429) {
-    const data = await res.json().catch(() => ({}));
+    const data = await res.clone().json().catch(() => ({}));
     const retryAfterMs = getRetryAfterMs(res);
+    const requestId = res.headers.get('X-Request-ID');
 
     const wait =
       ` Vui lòng thử lại sau ${Math.ceil(retryAfterMs / 1000)} giây.`;
+    const requestReference = requestId
+      ? ` Mã yêu cầu: ${requestId}.`
+      : '';
 
-    const message = data?.code === 'rate_limit_exceeded'
-      ? 'Bạn đã vượt giới hạn số lượt gọi API (429).' + wait
-      : 'Hàng đợi xử lý của máy chủ đang đầy (429).' + wait;
+    let code = 'queue_full';
+    let message = 'Hàng đợi xử lý của máy chủ đang đầy (429).' + wait;
 
-    const error = new Error(message);
+    if (data?.code === 'rate_limit_exceeded') {
+      code = data.code;
+      message = 'Bạn đã vượt giới hạn số lượt gọi API (429).' + wait;
+    } else if (data?.code === 'character_quota_exceeded') {
+      code = data.code;
+      const period = data.period === 'daily'
+        ? 'ngày'
+        : data.period === 'monthly'
+          ? 'tháng'
+          : '';
+      message =
+        `Bạn đã vượt quota ký tự${period ? ` ${period}` : ''} (429).` +
+        wait;
+    }
+
+    const error = new Error(message + requestReference);
     error.status = 429;
+    error.code = code;
+    if (data?.code === 'character_quota_exceeded') {
+      error.period = data.period;
+    }
     error.retryAfterMs = retryAfterMs;
+    if (requestId) error.requestId = requestId;
 
     throw error;
-  };
+  }
+
+  if (res.status === 403 || res.status === 413) {
+    const data = await res.clone().json().catch(() => ({}));
+    const requestId = res.headers.get('X-Request-ID');
+
+    if (res.status === 403 && data?.code === 'plan_restricted') {
+      const error = new Error(
+        'Gói hiện tại không cho phép thao tác này (403 plan_restricted).' +
+        (requestId ? ` Mã yêu cầu: ${requestId}.` : '')
+      );
+      error.status = 403;
+      error.code = data.code;
+      if (requestId) error.requestId = requestId;
+      throw error;
+    }
+
+    if (res.status === 413) {
+      const detail = formatDetailValue(
+        data?.detail,
+        'Nội dung hoặc tệp vượt giới hạn cho phép.'
+      );
+      const error = new Error(
+        `${detail} (413).` +
+        (requestId ? ` Mã yêu cầu: ${requestId}.` : '')
+      );
+      error.status = 413;
+      error.code = data?.code || 'payload_too_large';
+      if (requestId) error.requestId = requestId;
+      throw error;
+    }
+  }
+
   return res;
 }
 export function getRetryAfterMs(res) {
@@ -671,9 +724,15 @@ export async function revokeAdminKey(
 }
 
 // Fetch usage statistics
-export async function fetchAdminUsage(adminKey) {
+export async function fetchAdminUsage(adminKey, filters = {}) {
+  const params = new URLSearchParams();
+  if (filters.clientId) params.set('client_id', filters.clientId);
+  if (filters.start) params.set('start', filters.start);
+  if (filters.end) params.set('end', filters.end);
+  const query = params.toString();
+
   return adminFetch(
-    '/api/admin/usage',
+    `/api/admin/usage${query ? `?${query}` : ''}`,
     adminKey
   );
 }

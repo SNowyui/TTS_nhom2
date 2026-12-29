@@ -28,6 +28,7 @@ Các điều kiện sau dùng để nghiệm thu **khi nhóm ghép đủ dịch 
 | `VIENEU_API_KEY` | Key client dùng chung trước đây, tiếp tục gửi qua `X-API-Key`. Server ghi nhận key này dưới client ID `legacy`. |
 | `VIENEU_ADMIN_KEY` | Key quản trị trong server mode, gửi qua `X-Admin-Key`. Nếu bỏ trống, các endpoint quản trị trong server mode trả `403`. |
 | `VIENEU_DEFAULT_RPM` | Hạn mức mặc định của khóa cục bộ và khóa `legacy`, mặc định `60` lượt/phút. |
+| `VIENEU_METRICS_INCLUDE_CLIENT_ID` | Mặc định `true`. Đặt `false` để gộp các series Prometheus theo endpoint/status, không xuất nhãn `client_id`. Phản hồi JSON giữ nguyên cấu trúc và dữ liệu client. |
 | `VIENEU_DATABASE_URL` | Chế độ server dùng PostgreSQL cho khóa, gói và lịch sử. Khi bỏ trống, dùng JSON và SQLite. |
 | `VIENEU_REDIS_URL` | Chế độ server dùng Redis cho giới hạn lượt theo client và IP. Khi có cả PostgreSQL, Redis còn dùng chung hạn mức ký tự giữa các API. |
 | `VIENEU_IP_RPM` | Số lượt tối đa trong 60 giây mỗi IP khi bật Redis. Mặc định `120`, phải là số nguyên dương. |
@@ -74,7 +75,7 @@ Gửi `X-Admin-Key` cho các thao tác dưới đây. Key quản trị lấy t�
 
 | Endpoint | Yêu cầu và phản hồi |
 | --- | --- |
-| `GET /api/metrics` | Trả metrics dạng Prometheus text; dùng `?format=json` hoặc `Accept: application/json` để nhận JSON. Giới hạn tối đa 1.000 `client_id` riêng biệt; client vượt ngưỡng được gộp thành `other`. |
+| `GET /api/metrics` | Trả metrics dạng Prometheus text; dùng `?format=json` hoặc `Accept: application/json` để nhận JSON. Mặc định giới hạn tối đa 1.000 `client_id` riêng biệt; client vượt ngưỡng được gộp thành `other`. Có thể tắt nhãn `client_id` của Prometheus bằng `VIENEU_METRICS_INCLUDE_CLIENT_ID=false`; JSON không đổi. |
 | `POST /api/admin/keys` | JSON gồm `client_id`, tùy chọn `project` (mặc định `default`) và `scopes`. Với PostgreSQL, gửi thêm `plan_id` (`free` mặc định hoặc `pro`). Với JSON cục bộ, có thể đặt riêng `rate_limit_rpm`, `daily_char_quota`, `monthly_char_quota`. Trả `201` với `api_key` và thông tin client, kèm `Cache-Control: no-store`. |
 | `GET /api/admin/keys` | Trả `200` với `{"keys": [...]}`. Mỗi mục gồm `client_id`, `project`, `status`, `rate_limit_rpm`, `created_at`, `scopes`, `daily_char_quota` và `monthly_char_quota`. |
 | `POST /api/admin/keys/{client_id}/rotate` | Gửi yêu cầu không có body. Trả `200` với `api_key` mới và thông tin client, kèm `Cache-Control: no-store`. Client chưa có trong kho trả `404`. Client đã bị thu hồi trả `409`. |
