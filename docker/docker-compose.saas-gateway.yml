@@ -1,0 +1,21 @@
+# Local HTTPS gateway overlay. Use with base + API Compose files.
+services:
+  caddy-saas:
+    image: caddy:2-alpine
+    depends_on:
+      vieneu-api:
+        condition: service_healthy
+    environment:
+      SAAS_HTTPS_PORT: ${SAAS_HTTPS_PORT:-18443}
+    ports:
+      - "127.0.0.1:${SAAS_HTTP_PORT:-18080}:80"
+      - "127.0.0.1:${SAAS_HTTPS_PORT:-18443}:443"
+    volumes:
+      - ./Caddyfile.saas:/etc/caddy/Caddyfile:ro
+      - saas-caddy-data:/data
+      - saas-caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  saas-caddy-data:
+  saas-caddy-config:

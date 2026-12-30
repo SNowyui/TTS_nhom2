@@ -1,0 +1,60 @@
+# Optional local demo overlay. Append AFTER the other five Compose files.
+# Replica has its own writable data; model cache and shared SaaS stores are reused.
+services:
+  vieneu-api-replica:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.saas
+    # Existing entrypoint prepares named volumes and drops to non-root.
+    user: "0:0"
+    depends_on:
+      vieneu-api:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      VIENEU_MODE: server
+      VIENEU_DATA_DIR: /app/data
+      VIENEU_DATABASE_URL: ${VIENEU_DATABASE_URL:?Generate .env.saas first}
+      VIENEU_REDIS_URL: ${VIENEU_REDIS_URL:?Generate .env.saas first}
+      VIENEU_S3_ENDPOINT: ${VIENEU_S3_ENDPOINT:?Generate .env.saas first}
+      VIENEU_S3_PUBLIC_ENDPOINT: ${VIENEU_S3_PUBLIC_ENDPOINT:?Run python docker/init_saas_worker_env.py}
+      VIENEU_S3_BUCKET: ${VIENEU_S3_BUCKET:-vieneu-audio}
+      VIENEU_S3_PRESIGN_SECONDS: ${VIENEU_S3_PRESIGN_SECONDS:-300}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Generate .env.saas first}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Generate .env.saas first}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      VIENEU_BATCH_WEBHOOK_KEY: ${VIENEU_BATCH_WEBHOOK_KEY:?Run python docker/init_saas_worker_env.py}
+      VIENEU_WEBHOOK_ORIGINS: ${VIENEU_WEBHOOK_ORIGINS:-}
+      VIENEU_WEBHOOK_TIMEOUT: ${VIENEU_WEBHOOK_TIMEOUT:-5}
+      VIENEU_PRECISION: ${VIENEU_PRECISION:-fp32}
+      VIENEU_METRICS_INCLUDE_CLIENT_ID: "false"
+      VIENEU_ADMIN_KEY: ${SAAS_ADMIN_KEY:?Run python docker/init_saas_api_env.py}
+      # PostgreSQL client keys only. Do not reuse a legacy key from the host.
+      VIENEU_API_KEY: ""
+      VIENEU_IP_RPM: ${SAAS_IP_RPM:-120}
+      VIENEU_CPU_QUEUE_SIZE: ${SAAS_CPU_QUEUE_SIZE:-4}
+      VIENEU_CORS_ORIGINS: ${SAAS_CORS_ORIGINS:-}
+      # Direct loopback testing. Trust only an explicitly configured proxy later.
+      FORWARDED_ALLOW_IPS: "127.0.0.1"
+    volumes:
+      - saas-api-replica-data:/app/data
+      - saas-models:/models/huggingface
+    restart: unless-stopped
+
+  caddy-saas:
+    volumes:
+      - ./Caddyfile.saas-lb:/etc/caddy/Caddyfile:ro
+
+  prometheus:
+    volumes:
+      - ./monitoring/prometheus-lb.yml:/etc/prometheus/prometheus.yml:ro
+
+volumes:
+  saas-api-replica-data:

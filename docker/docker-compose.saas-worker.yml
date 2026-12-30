@@ -1,0 +1,60 @@
+# Worker overlay; requires docker-compose.saas.yml + docker-compose.saas-api.yml.
+# The upstream Dockerfile.worker receives the API image as a named build context.
+services:
+  vieneu-worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+      args:
+        VIENEU_CPU_IMAGE: api_base
+      additional_contexts:
+        api_base: service:vieneu-api
+    # Use the upstream non-root USER and the same UID as the API model cache.
+    user: "10001:10001"
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      db-migrate:
+        condition: service_completed_successfully
+      # Avoid parallel model initialization on the local demo machine.
+      vieneu-api:
+        condition: service_healthy
+    environment:
+      VIENEU_MODE: server
+      VIENEU_BACKEND_MODE: cpu
+      VIENEU_PRECISION: ${VIENEU_PRECISION:-fp32}
+      VIENEU_DATA_DIR: /app/data
+      HF_HOME: /models/huggingface
+      VIENEU_DATABASE_URL: ${VIENEU_DATABASE_URL:?Generate .env.saas first}
+      VIENEU_REDIS_URL: ${VIENEU_REDIS_URL:?Generate .env.saas first}
+      VIENEU_S3_ENDPOINT: ${VIENEU_S3_ENDPOINT:?Generate .env.saas first}
+      VIENEU_S3_PUBLIC_ENDPOINT: ${VIENEU_S3_PUBLIC_ENDPOINT:?Run python docker/init_saas_worker_env.py}
+      VIENEU_S3_BUCKET: ${VIENEU_S3_BUCKET:-vieneu-audio}
+      VIENEU_S3_PRESIGN_SECONDS: ${VIENEU_S3_PRESIGN_SECONDS:-300}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Generate .env.saas first}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Generate .env.saas first}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      VIENEU_BATCH_WEBHOOK_KEY: ${VIENEU_BATCH_WEBHOOK_KEY:?Run python docker/init_saas_worker_env.py}
+      VIENEU_WEBHOOK_TIMEOUT: ${VIENEU_WEBHOOK_TIMEOUT:-5}
+      VIENEU_WORKER_METRICS_HOST: "0.0.0.0"
+      VIENEU_WORKER_METRICS_PORT: "8766"
+    # No published host ports: health/metrics are internal only.
+    volumes:
+      - saas-worker-data:/app/data
+      - saas-models:/models/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=3).read().strip() == b'ready'"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 15m
+    stop_grace_period: 45s
+    restart: unless-stopped
+
+volumes:
+  saas-worker-data:
