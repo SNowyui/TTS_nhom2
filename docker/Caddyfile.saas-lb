@@ -1,0 +1,44 @@
+# Local demo only. Keep the existing TLS CA and original UI routing.
+{
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+http://localhost {
+	redir https://localhost:{$SAAS_HTTPS_PORT:18443}{uri} 308
+}
+
+https://localhost {
+	tls internal
+
+	# Explicit load-balancing demo routes: preset voices only for speech.
+	# Local settings, custom voices, batch and normal UI stay on the primary.
+	@lbDemo path /lb/api/health /lb/api/status /lb/api/speech
+	handle @lbDemo {
+		uri strip_prefix /lb
+		reverse_proxy vieneu-api:8765 vieneu-api-replica:8765 {
+			lb_policy round_robin
+			health_uri /api/health
+			health_interval 5s
+			health_timeout 3s
+			health_status 200
+			health_body `"ok":\s*true`
+			header_down X-VieNeu-Upstream {http.reverse_proxy.upstream.address}
+			flush_interval 100ms
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 10m
+			}
+		}
+	}
+
+	handle {
+		reverse_proxy vieneu-api:8765 {
+			flush_interval 100ms
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 10m
+			}
+		}
+	}
+}

@@ -1,0 +1,18 @@
+# Build context is repository root. Include only the required inputs.
+**
+!requirements.txt
+!requirements-saas.txt
+!requirements-batch.txt
+!run.py
+!app/
+!app/**
+!docker/
+!docker/Dockerfile.saas
+!docker/Dockerfile.saas.dockerignore
+!docker/entrypoint.sh
+**/__pycache__/
+**/*.pyc
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
