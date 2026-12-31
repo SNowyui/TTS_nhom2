@@ -48,7 +48,8 @@ class UsageTests(unittest.TestCase):
         now = time.time()
         self.store.record(now, "a", "/api/speech", 200, 2, Usage(8))
         with closing(sqlite3.connect(self.store.path)) as db, db:
-            db.execute("INSERT INTO usage VALUES (?, 'a', '/api/speech', 400, 2, 8, NULL, 'vi')",
+            db.execute("""INSERT INTO usage (timestamp, client_id, endpoint, status_code, latency_ms,
+                          text_chars, voice, lang) VALUES (?, 'a', '/api/speech', 400, 2, 8, NULL, 'vi')""",
                        (now,))
         self.assertEqual(self.store.summary("a", None, None),
                          {"total_calls": 2, "total_chars": 8, "error_rate": 0.5})

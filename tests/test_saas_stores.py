@@ -1,9 +1,12 @@
 """Run against dedicated services with VIENEU_TEST_DATABASE_URL / VIENEU_TEST_REDIS_URL."""
 import os
+import sqlite3
 import sys
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -40,12 +43,43 @@ def load_server(case, **settings):
 
 
 class ModeTests(unittest.TestCase):
+    def test_request_id_in_response_log_and_existing_sqlite_database(self):
+        server = load_server(self, VIENEU_CORS_ORIGINS="https://ui.example")
+        with closing(sqlite3.connect(server.usage_store.path)) as db, db:
+            db.execute("""CREATE TABLE usage (timestamp REAL, client_id TEXT, endpoint TEXT,
+                          status_code INTEGER, latency_ms REAL, text_chars INTEGER, voice TEXT, lang TEXT)""")
+            db.execute("INSERT INTO usage VALUES (?, 'old', '/api/status', 200, 1, 0, NULL, NULL)",
+                       (time.time(),))
+        client = TestClient(server.app, raise_server_exceptions=False)
+
+        @server.app.get("/api/qa-error")
+        def fail():
+            raise RuntimeError("QA error")
+
+        with self.assertLogs("uvicorn.error.vieneu.requests", level="INFO") as logs:
+            health = client.get("/api/health", headers={"Origin": "https://ui.example"})
+            denied = client.get("/api/status")
+            failed = client.get("/api/qa-error", headers={"X-API-Key": server.KEY_STORE.create_key("qa")[0]})
+        self.assertEqual([r.status_code for r in (health, denied, failed)], [200, 401, 500])
+        self.assertIn("X-Request-ID", health.headers["Access-Control-Expose-Headers"])
+        ids = [r.headers["X-Request-ID"] for r in (health, denied, failed)]
+        self.assertEqual(len(set(ids)), 3)
+        for response, request_id in zip((health, denied, failed), ids):
+            self.assertRegex(request_id, r"^[0-9a-f]{32}$")
+            self.assertTrue(any(f"request_id={request_id} " in line and
+                                f"status={response.status_code}" in line for line in logs.output))
+        with closing(sqlite3.connect(server.usage_store.path)) as db:
+            self.assertEqual(db.execute("SELECT request_id FROM usage ORDER BY rowid").fetchall(),
+                             [(None,), (ids[1],), (ids[2],)])
+
     def test_desktop_ignores_service_urls(self):
         api = load_server(self, VIENEU_MODE="desktop", VIENEU_DATABASE_URL="unused",
                           VIENEU_REDIS_URL="unused", VIENEU_IP_RPM="unused")
         self.assertIsNone(api.KEY_STORE)
         self.assertIsNone(api.REDIS_LIMITER)
         self.assertEqual(TestClient(api.app).get("/api/admin/keys").status_code, 404)
+        self.assertEqual(TestClient(api.app).post("/api/admin/keys/test/plan",
+                         json={"plan_id": "pro"}).status_code, 404)
 
     def test_local_server_keeps_custom_limits(self):
         api = load_server(self)
@@ -54,6 +88,21 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(api.KEY_STORE.authenticate(key).daily_char_quota, 50)
         self.assertTrue((api.DATA / "api_keys.json").is_file())
         self.assertIsNone(api.REDIS_LIMITER)
+        response = TestClient(api.app).post("/api/admin/keys/test/plan",
+                        headers={"X-Admin-Key": "test-admin"}, json={"plan_id": "pro"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(api.KEY_STORE.authenticate(key).rate_limit_rpm, 7)
+
+    def test_local_rate_retry_after_downgrade(self):
+        from app.rate_limit import RateLimiter
+
+        limiter = RateLimiter(window_seconds=60)
+        with patch("app.rate_limit.time.time", side_effect=[1, 2, 6, 10, 62, 66]):
+            for _ in range(3):
+                self.assertTrue(limiter.check("one", 5).allowed)
+            self.assertEqual(limiter.check("one", 1).retry_after, 56)
+            self.assertFalse(limiter.check("one", 1).allowed)
+            self.assertTrue(limiter.check("one", 1).allowed)
 
 
 @unittest.skipUnless(PG, "Set VIENEU_TEST_DATABASE_URL for isolated PostgreSQL tests")
@@ -146,6 +195,23 @@ class PostgresTests(unittest.TestCase):
         with self.assertRaises(CharacterQuotaExceeded):
             restarted.reserve_quota(client, Usage(1, started_at=now + 1))
 
+    def test_batch_response_id_matches_postgres_event_and_log(self):
+        api = load_server(self, VIENEU_DATABASE_URL=self.url)
+        api.STATE.state = "ready"
+        api.STATE.runtime = Mock()
+        api.app.state.batches = Mock()
+        api.app.state.batches.start.return_value = {"id": "qa"}
+        key, _ = self.first.create_key("batch")
+        with self.assertLogs("uvicorn.error.vieneu.requests", level="INFO") as logs:
+            response = TestClient(api.app).post("/api/batch", headers={"X-API-Key": key},
+                                                data={"text": "Xin", "voice": "test"})
+        self.assertEqual(response.status_code, 202, response.text)
+        request_id = response.headers["X-Request-ID"]
+        row = self.db.execute("SELECT request_id, text_chars FROM usage_events WHERE client_id='batch' "
+                              "AND endpoint='/api/batch' AND status_code=202").fetchone()
+        self.assertEqual(row, (request_id, 3))
+        self.assertTrue(any(f"request_id={request_id} " in line for line in logs.output))
+
     def test_http_plan_limits_and_storage_failure(self):
         api = load_server(self, VIENEU_DATABASE_URL=self.url)
         api.STATE.state = "ready"
@@ -175,10 +241,81 @@ class PostgresTests(unittest.TestCase):
         self.assertEqual(denied.json()["code"], "character_quota_exceeded")
         self.assertGreater(int(denied.headers["Retry-After"]), 0)
         self.db.execute("ALTER TABLE api_keys RENAME TO offline_keys")
+        self.assertEqual(c.post("/api/admin/keys/one/plan", headers=admin,
+                                json={"plan_id": "pro"}).status_code, 503)
         self.assertEqual(c.get("/api/status", headers=k).status_code, 503)
         self.assertEqual(c.get("/api/admin/keys", headers=admin).status_code, 503)
         self.assertFalse((api.DATA / "api_keys.json").exists())
         self.assertFalse((api.DATA / "usage.db").exists())
+
+    def test_change_plan_validation_and_revoked_key(self):
+        server = load_server(self, VIENEU_DATABASE_URL=self.url, VIENEU_API_KEY="legacy-test")
+        client = TestClient(server.app)
+        raw, record = self.first.create_key("one", scopes=["tts"])
+        path = "/api/admin/keys/one/plan"
+        admin = {"X-Admin-Key": "test-admin"}
+        pro = {"plan_id": "pro"}
+        self.assertEqual(client.post(path, headers={"X-API-Key": raw}, json=pro).status_code, 403)
+        for invalid in ({}, {"plan_id": "other"}, {"plan_id": None}):
+            self.assertEqual(client.post(path, headers=admin, json=invalid).status_code, 422)
+        for cid in ("unknown", "legacy"):
+            self.assertEqual(client.post(f"/api/admin/keys/{cid}/plan", headers=admin,
+                                         json=pro).status_code, 404)
+        self.assertEqual(self.first.list_keys(), [record])
+        self.first.revoke_key("one")
+        self.assertEqual(client.post(path, headers=admin, json=pro).status_code, 409)
+        self.assertEqual(self.first.list_keys(), [{**record, "status": "revoked"}])
+
+    @unittest.skipUnless(REDIS, "Set VIENEU_TEST_REDIS_URL for shared plan limits")
+    def test_change_plan_applies_to_next_request_on_another_replica(self):
+        cid = uuid4().hex
+        peer = "test-" + cid
+        settings = dict(VIENEU_DATABASE_URL=self.url, VIENEU_REDIS_URL=REDIS)
+        writer, reader = (load_server(self, **settings) for _ in range(2))
+        reader.STATE.state = "ready"
+        reader.STATE.runtime = Mock()
+        reader.STATE.runtime.resolve_voice.return_value = "test"
+        reader.STATE.runtime.synth.return_value = np.zeros(12, dtype=np.float32)
+        a, b = (TestClient(api.app, client=(peer, 6510)) for api in (writer, reader))
+        redis = reader.REDIS_LIMITER.client
+        self.addCleanup(redis.delete, "rl:" + cid, "rl:ip:" + peer)
+        admin = {"X-Admin-Key": "test-admin"}
+        key, free = self.first.create_key(cid, scopes=["tts"])
+        auth = {"X-API-Key": key}
+        path = f"/api/admin/keys/{cid}/plan"
+
+        def change(plan):
+            response = a.post(path, headers=admin, json={"plan_id": plan})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        def speak(n):
+            return b.post("/api/speech", headers=auth,
+                          json={"text": "a" * n, "voice": "test", "stream": False})
+
+        self.assertEqual(speak(1000).status_code, 200)
+        self.addCleanup(redis.delete, *redis.scan_iter(match=f"quota:{cid}:*"))
+        self.assertEqual(speak(1).json()["code"], "character_quota_exceeded")
+        pro = {**free, "plan_id": "pro", "rate_limit_rpm": 60, "daily_char_quota": 100000,
+               "monthly_char_quota": 1000000}
+        self.assertEqual(change("pro"), pro)
+        self.assertEqual(change("pro"), pro)
+        self.assertEqual(b.get("/api/admin/keys", headers=admin).json()["keys"], [pro])
+        self.assertEqual(speak(1).status_code, 200)
+        self.assertEqual(change("free"), free)
+        denied = speak(1)
+        self.assertEqual(denied.status_code, 429)
+        self.assertEqual(denied.json()["code"], "character_quota_exceeded")
+        self.assertEqual(a.get("/api/status", headers=auth).status_code, 200)
+        denied = a.get("/api/status", headers=auth)
+        self.assertEqual(denied.status_code, 429)
+        self.assertEqual(denied.json()["code"], "rate_limit_exceeded")
+        self.assertEqual(change("pro"), pro)
+        self.assertEqual(a.get("/api/status", headers=auth).status_code, 200)
+        self.assertEqual(change("free"), free)
+        self.assertEqual(a.get("/api/status", headers=auth).json()["code"], "rate_limit_exceeded")
+        usage = b.get("/api/admin/usage", headers=admin, params={"client_id": cid})
+        self.assertEqual(usage.json()["total_chars"], 1001)
 
     @unittest.skipUnless(REDIS, "Set VIENEU_TEST_REDIS_URL for shared quota")
     def test_shared_quota_race_refund_and_cold_start(self):
@@ -195,6 +332,12 @@ class PostgresTests(unittest.TestCase):
         now = time.time()
         self.usage.record(now, cid, "/api/batch", 202, 1, Usage(990))
 
+        gate = threading.Barrier(20, timeout=30)
+
+        def compete(i):
+            gate.wait()
+            return attempt(i)
+
         def attempt(i):
             usage = Usage(10, started_at=now)
             try:
@@ -204,8 +347,8 @@ class PostgresTests(unittest.TestCase):
                 self.assertEqual(exc.period, "daily")
                 return None
 
-        with ThreadPoolExecutor(max_workers=10) as pool:
-            winners = [u for u in pool.map(attempt, range(20)) if u]
+        with ThreadPoolExecutor(max_workers=20) as pool:
+            winners = [u for u in pool.map(compete, range(20)) if u]
         self.assertEqual(len(winners), 1)
         keys = winners[0].reserved_keys
         self.addCleanup(redis.delete, *keys)

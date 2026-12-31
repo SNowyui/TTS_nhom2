@@ -76,6 +76,7 @@ from .japanese import (
     resolve_japanese_voice,
 )
 from .metrics import METRICS, MetricsMiddleware
+from .request_id import RequestIDMiddleware
 from .settings import CPU_PRECISIONS, DEFAULT_VOICE, Settings, environment_precision, read_settings, write_settings
 from .usage import CharacterQuotaExceeded, UsageMiddleware, UsageStore
 
@@ -731,7 +732,14 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(japanese_runtime.close)
 
 
-app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan, docs_url=None)
+class ServerAPI(FastAPI):
+    def build_middleware_stack(self) -> ASGIApp:
+        # Wrap Starlette's error handler so its final 500 has the same request ID.
+        return RequestIDMiddleware(super().build_middleware_stack())
+
+
+api_class = ServerAPI if MODE == "server" else FastAPI
+app = api_class(title="VieNeu-TTS wrapper", lifespan=lifespan, docs_url=None)
 app.state.prefer = "auto"
 app.state.model_dir = None
 app.state.shutdown = None
@@ -764,6 +772,7 @@ app.add_middleware(
         "Retry-After",
         "X-RateLimit-Remaining",
         "X-RateLimit-Reset",
+        "X-Request-ID",
     ],
 )
 app.add_middleware(MetricsMiddleware, metrics=METRICS)
@@ -887,6 +896,10 @@ class CreateAPIKeyRequest(BaseModel):
     monthly_char_quota: int | None = Field(default=None, ge=0, strict=True)
 
 
+class ChangePlanRequest(BaseModel):
+    plan_id: Literal["free", "pro"]
+
+
 def _issued_key(raw_key: str, record: dict, *, status_code: int) -> JSONResponse:
     return JSONResponse(
         {"api_key": raw_key, **record},
@@ -910,6 +923,18 @@ if MODE == "server":
     @app.get("/api/admin/keys")
     def list_api_keys():
         return {"keys": KEY_STORE.list_keys()}
+
+    @app.post("/api/admin/keys/{client_id:path}/plan")
+    def change_api_key_plan(client_id: str, body: ChangePlanRequest):
+        if not DATABASE_URL:
+            raise HTTPException(400, "plan_id requires PostgreSQL")
+        try:
+            record = KEY_STORE.change_plan(client_id, body.plan_id)
+        except RevokedAPIKey as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if record is None:
+            raise HTTPException(404, "Client not found")
+        return record
 
     @app.post("/api/admin/keys/{client_id:path}/revoke")
     def revoke_api_key(client_id: str):

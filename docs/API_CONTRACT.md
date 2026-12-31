@@ -4,20 +4,24 @@ Hợp đồng cho Desktop và Internal TTS Microservice. Ví dụ dùng `http://
 
 ## Phạm vi kiểm thử Mini-SaaS
 
-Trên bản `427e716`, [Compose SaaS](../docker/docker-compose.saas.yml) cung cấp
-PostgreSQL, Redis và MinIO. Các API hiện hành bên dưới vẫn dùng kho khóa và
-thống kê cục bộ. [Bộ kiểm thử TTS-5](../README.md#saas-simulator-mode) phân biệt
-kết quả trên một API với kiểm thử hai bản sao dùng chung Redis.
-
-Các điều kiện sau dùng để nghiệm thu **khi nhóm ghép đủ dịch vụ**. Chúng chưa
-được triển khai trong phiên bản này.
+[Compose SaaS](../docker/docker-compose.saas.yml) cung cấp PostgreSQL, Redis và
+MinIO. Khi hai API dùng chung PostgreSQL và Redis, cả hai đọc gói hiện tại của
+client và áp dụng cùng hạn mức. [Bộ kiểm thử TTS-5](../README.md#saas-simulator-mode)
+bao gồm các điều kiện nghiệm thu sau. Các ca Batch và tải kết quả cần thêm Worker
+và tích hợp lưu trữ.
 
 | Luồng | Điều kiện nghiệm thu |
 | --- | --- |
 | Hạn mức | Cùng `client_id` trên hai API dùng chung RPM và quota. Chỉ tính `429` có `code` đúng với hạn mức đang thử. Không tính lỗi đầy hàng đợi là vượt quota. |
 | Batch | `POST /api/batch` trả `202` và `X-Request-ID` khớp sự kiện sử dụng. Sau khi API khởi động lại, khóa cũ vẫn đọc được job và tổng ký tự. |
 | Tải kết quả | Khi job `ready`, kiểm tra URL ký sẵn tuyệt đối trong `result_url` hoặc `presigned_url`. Tải trực tiếp, không gửi khóa API cho MinIO. Sau khi hết hạn, chính URL đó phải trả `403`. |
-| Đổi gói | Kịch bản giả định `POST /api/admin/keys/{client_id}/plan` nhận `{"plan_id":"pro"}` với `X-Admin-Key`. Kiểm tra `plan_id` trong danh sách khóa rồi gửi lại cùng yêu cầu bằng khóa cũ. |
+| Đổi gói | Khi Free đã hết quota, đổi sang Pro rồi gửi lại cùng yêu cầu bằng cùng khóa. Khi hạ về Free, số ký tự đã dùng trong kỳ được tính vào hạn mức Free. |
+
+## Tra cứu yêu cầu bằng X-Request-ID
+
+Ở chế độ server, máy chủ tạo một mã mới cho mỗi yêu cầu HTTP tới `/api/` và trả mã trong header `X-Request-ID`, kể cả khi API trả lỗi. Gửi lại yêu cầu sẽ nhận mã mới. Giao diện web có thể đọc header này khi gọi từ một origin được cho phép.
+
+Khi nhận phản ánh từ người dùng, tìm `request_id=<mã>` trong log của API. Dòng log ghi phương thức HTTP, mẫu đường dẫn và mã trạng thái. Nếu yêu cầu kết thúc trước khi khớp với một route, log dùng `<unmatched>`. Với các lượt có ghi thống kê, cùng mã được lưu trong `usage_events.request_id` (PostgreSQL) hoặc `usage.request_id` (SQLite). Dữ liệu cũ có thể có giá trị `NULL`. Các lượt kiểm tra sức khỏe, quản trị và CORS preflight vẫn nhận mã để tra log.
 
 ## Cấu hình khi khởi động
 
@@ -78,6 +82,7 @@ Gửi `X-Admin-Key` cho các thao tác dưới đây. Key quản trị lấy t�
 | `GET /api/metrics` | Trả metrics dạng Prometheus text; dùng `?format=json` hoặc `Accept: application/json` để nhận JSON. Mặc định giới hạn tối đa 1.000 `client_id` riêng biệt; client vượt ngưỡng được gộp thành `other`. Có thể tắt nhãn `client_id` của Prometheus bằng `VIENEU_METRICS_INCLUDE_CLIENT_ID=false`; JSON không đổi. |
 | `POST /api/admin/keys` | JSON gồm `client_id`, tùy chọn `project` (mặc định `default`) và `scopes`. Với PostgreSQL, gửi thêm `plan_id` (`free` mặc định hoặc `pro`). Với JSON cục bộ, có thể đặt riêng `rate_limit_rpm`, `daily_char_quota`, `monthly_char_quota`. Trả `201` với `api_key` và thông tin client, kèm `Cache-Control: no-store`. |
 | `GET /api/admin/keys` | Trả `200` với `{"keys": [...]}`. Mỗi mục gồm `client_id`, `project`, `status`, `rate_limit_rpm`, `created_at`, `scopes`, `daily_char_quota` và `monthly_char_quota`. |
+| `POST /api/admin/keys/{client_id}/plan` | Gửi `{"plan_id":"pro"}` hoặc `{"plan_id":"free"}`. Trả `200` với bản ghi công khai của client, cùng cấu trúc với một mục trong danh sách khóa. Chọn lại gói hiện tại cũng trả `200`. |
 | `POST /api/admin/keys/{client_id}/rotate` | Gửi yêu cầu không có body. Trả `200` với `api_key` mới và thông tin client, kèm `Cache-Control: no-store`. Client chưa có trong kho trả `404`. Client đã bị thu hồi trả `409`. |
 | `POST /api/admin/keys/{client_id}/revoke` | Trả `200` với thông tin client và `status: "revoked"`. Client chưa có trong kho trả `404`. |
 | `GET /api/admin/usage` | Trả thống kê sử dụng. Xem mục [Thống kê sử dụng](#thống-kê-sử-dụng). |
@@ -85,6 +90,8 @@ Gửi `X-Admin-Key` cho các thao tác dưới đây. Key quản trị lấy t�
 `client_id` dùng ASCII, dài tối đa 128 ký tự và phải khác rỗng sau khi cắt khoảng trắng. ID đã có hoặc ID dành riêng `legacy` trả `400` khi tạo key. Giá trị `api_key` chỉ xuất hiện trong phản hồi tạo hoặc xoay key. Kho JSON hoặc PostgreSQL lưu bản băm SHA-256 cùng thông tin client. Key `legacy` được cấu hình và thay thế qua `VIENEU_API_KEY`.
 
 Với [PostgreSQL và Redis](saas/README.md), ví dụ tạo khóa là `{"client_id":"demo-01","plan_id":"free","scopes":["tts","batch"]}`. Các bản ghi công khai có thêm `plan_id` (`null` cho `legacy`). Đặt giới hạn riêng khác `null` khi dùng PostgreSQL hoặc gửi gói khi dùng JSON trả `400`. Gói không hợp lệ trả `422`. Nếu gói không cho nhân bản giọng, các thao tác cần `voices:clone` trả `403 plan_restricted`. Tạo Batch vượt `max_batch_chars` trả `413`. Lỗi truy cập kho khóa hoặc bộ giới hạn trả `503`.
+
+Sau khi đổi gói thành công, yêu cầu kế tiếp dùng cùng API key được áp dụng RPM và quota mới. Số lượt trong cửa sổ 60 giây và số ký tự đã dùng trong ngày/tháng tiếp tục được tính. Khi hạ gói, yêu cầu vượt hạn mức mới trả `429`. Đổi gói yêu cầu PostgreSQL (`400` khi dùng kho JSON). Client chưa tồn tại hoặc `legacy` trả `404`, khóa đã thu hồi trả `409`.
 
 Máy chủ tiếp tục phục vụ trong khi xoay key. Sau khi xoay thành công, yêu cầu mới dùng key cũ trả `401`. Key mới giữ nguyên `client_id`, quyền, quota, giới hạn RPM và mức sử dụng đã ghi nhận. Nếu kho key không lưu được thay đổi, API trả `503` và key hiện tại vẫn có hiệu lực.
 
