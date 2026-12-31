@@ -17,6 +17,12 @@ và tích hợp lưu trữ.
 | Tải kết quả | Khi job `ready`, kiểm tra URL ký sẵn tuyệt đối trong `result_url` hoặc `presigned_url`. Tải trực tiếp, không gửi khóa API cho MinIO. Sau khi hết hạn, chính URL đó phải trả `403`. |
 | Đổi gói | Khi Free đã hết quota, đổi sang Pro rồi gửi lại cùng yêu cầu bằng cùng khóa. Khi hạ về Free, số ký tự đã dùng trong kỳ được tính vào hạn mức Free. |
 
+## Tra cứu yêu cầu bằng X-Request-ID
+
+Ở chế độ server, máy chủ tạo một mã mới cho mỗi yêu cầu HTTP tới `/api/` và trả mã trong header `X-Request-ID`, kể cả khi API trả lỗi. Gửi lại yêu cầu sẽ nhận mã mới. Giao diện web có thể đọc header này khi gọi từ một origin được cho phép.
+
+Khi nhận phản ánh từ người dùng, tìm `request_id=<mã>` trong log của API. Dòng log ghi phương thức HTTP, mẫu đường dẫn và mã trạng thái. Nếu yêu cầu kết thúc trước khi khớp với một route, log dùng `<unmatched>`. Với các lượt có ghi thống kê, cùng mã được lưu trong `usage_events.request_id` (PostgreSQL) hoặc `usage.request_id` (SQLite). Dữ liệu cũ có thể có giá trị `NULL`. Các lượt kiểm tra sức khỏe, quản trị và CORS preflight vẫn nhận mã để tra log.
+
 ## Cấu hình khi khởi động
 
 | Biến môi trường | Hành vi |

@@ -76,6 +76,7 @@ from .japanese import (
     resolve_japanese_voice,
 )
 from .metrics import METRICS, MetricsMiddleware
+from .request_id import RequestIDMiddleware
 from .settings import CPU_PRECISIONS, DEFAULT_VOICE, Settings, environment_precision, read_settings, write_settings
 from .usage import CharacterQuotaExceeded, UsageMiddleware, UsageStore
 
@@ -731,7 +732,14 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(japanese_runtime.close)
 
 
-app = FastAPI(title="VieNeu-TTS wrapper", lifespan=lifespan, docs_url=None)
+class ServerAPI(FastAPI):
+    def build_middleware_stack(self) -> ASGIApp:
+        # Wrap Starlette's error handler so its final 500 has the same request ID.
+        return RequestIDMiddleware(super().build_middleware_stack())
+
+
+api_class = ServerAPI if MODE == "server" else FastAPI
+app = api_class(title="VieNeu-TTS wrapper", lifespan=lifespan, docs_url=None)
 app.state.prefer = "auto"
 app.state.model_dir = None
 app.state.shutdown = None
@@ -764,6 +772,7 @@ app.add_middleware(
         "Retry-After",
         "X-RateLimit-Remaining",
         "X-RateLimit-Reset",
+        "X-Request-ID",
     ],
 )
 app.add_middleware(MetricsMiddleware, metrics=METRICS)

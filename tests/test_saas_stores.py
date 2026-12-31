@@ -1,9 +1,12 @@
 """Run against dedicated services with VIENEU_TEST_DATABASE_URL / VIENEU_TEST_REDIS_URL."""
 import os
+import sqlite3
 import sys
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -40,6 +43,35 @@ def load_server(case, **settings):
 
 
 class ModeTests(unittest.TestCase):
+    def test_request_id_in_response_log_and_existing_sqlite_database(self):
+        server = load_server(self, VIENEU_CORS_ORIGINS="https://ui.example")
+        with closing(sqlite3.connect(server.usage_store.path)) as db, db:
+            db.execute("""CREATE TABLE usage (timestamp REAL, client_id TEXT, endpoint TEXT,
+                          status_code INTEGER, latency_ms REAL, text_chars INTEGER, voice TEXT, lang TEXT)""")
+            db.execute("INSERT INTO usage VALUES (?, 'old', '/api/status', 200, 1, 0, NULL, NULL)",
+                       (time.time(),))
+        client = TestClient(server.app, raise_server_exceptions=False)
+
+        @server.app.get("/api/qa-error")
+        def fail():
+            raise RuntimeError("QA error")
+
+        with self.assertLogs("uvicorn.error.vieneu.requests", level="INFO") as logs:
+            health = client.get("/api/health", headers={"Origin": "https://ui.example"})
+            denied = client.get("/api/status")
+            failed = client.get("/api/qa-error", headers={"X-API-Key": server.KEY_STORE.create_key("qa")[0]})
+        self.assertEqual([r.status_code for r in (health, denied, failed)], [200, 401, 500])
+        self.assertIn("X-Request-ID", health.headers["Access-Control-Expose-Headers"])
+        ids = [r.headers["X-Request-ID"] for r in (health, denied, failed)]
+        self.assertEqual(len(set(ids)), 3)
+        for response, request_id in zip((health, denied, failed), ids):
+            self.assertRegex(request_id, r"^[0-9a-f]{32}$")
+            self.assertTrue(any(f"request_id={request_id} " in line and
+                                f"status={response.status_code}" in line for line in logs.output))
+        with closing(sqlite3.connect(server.usage_store.path)) as db:
+            self.assertEqual(db.execute("SELECT request_id FROM usage ORDER BY rowid").fetchall(),
+                             [(None,), (ids[1],), (ids[2],)])
+
     def test_desktop_ignores_service_urls(self):
         api = load_server(self, VIENEU_MODE="desktop", VIENEU_DATABASE_URL="unused",
                           VIENEU_REDIS_URL="unused", VIENEU_IP_RPM="unused")
@@ -163,6 +195,23 @@ class PostgresTests(unittest.TestCase):
         with self.assertRaises(CharacterQuotaExceeded):
             restarted.reserve_quota(client, Usage(1, started_at=now + 1))
 
+    def test_batch_response_id_matches_postgres_event_and_log(self):
+        api = load_server(self, VIENEU_DATABASE_URL=self.url)
+        api.STATE.state = "ready"
+        api.STATE.runtime = Mock()
+        api.app.state.batches = Mock()
+        api.app.state.batches.start.return_value = {"id": "qa"}
+        key, _ = self.first.create_key("batch")
+        with self.assertLogs("uvicorn.error.vieneu.requests", level="INFO") as logs:
+            response = TestClient(api.app).post("/api/batch", headers={"X-API-Key": key},
+                                                data={"text": "Xin", "voice": "test"})
+        self.assertEqual(response.status_code, 202, response.text)
+        request_id = response.headers["X-Request-ID"]
+        row = self.db.execute("SELECT request_id, text_chars FROM usage_events WHERE client_id='batch' "
+                              "AND endpoint='/api/batch' AND status_code=202").fetchone()
+        self.assertEqual(row, (request_id, 3))
+        self.assertTrue(any(f"request_id={request_id} " in line for line in logs.output))
+
     def test_http_plan_limits_and_storage_failure(self):
         api = load_server(self, VIENEU_DATABASE_URL=self.url)
         api.STATE.state = "ready"
@@ -283,6 +332,12 @@ class PostgresTests(unittest.TestCase):
         now = time.time()
         self.usage.record(now, cid, "/api/batch", 202, 1, Usage(990))
 
+        gate = threading.Barrier(20, timeout=30)
+
+        def compete(i):
+            gate.wait()
+            return attempt(i)
+
         def attempt(i):
             usage = Usage(10, started_at=now)
             try:
@@ -292,8 +347,8 @@ class PostgresTests(unittest.TestCase):
                 self.assertEqual(exc.period, "daily")
                 return None
 
-        with ThreadPoolExecutor(max_workers=10) as pool:
-            winners = [u for u in pool.map(attempt, range(20)) if u]
+        with ThreadPoolExecutor(max_workers=20) as pool:
+            winners = [u for u in pool.map(compete, range(20)) if u]
         self.assertEqual(len(winners), 1)
         keys = winners[0].reserved_keys
         self.addCleanup(redis.delete, *keys)

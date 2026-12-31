@@ -32,6 +32,7 @@ class Usage:
     lang: str | None = None
     started_at: float | None = None
     reserved_keys: tuple[str, ...] = ()
+    request_id: str | None = None
 
 
 class CharacterQuotaExceeded(Exception):
@@ -115,8 +116,9 @@ class UsageStore(QuotaReservations):
     def _connect(self) -> sqlite3.Connection:
         if not self._initialized:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self.path)) as db:
+            with closing(sqlite3.connect(self.path)) as db, db:
                 db.executescript("""
+                    BEGIN IMMEDIATE;
                     CREATE TABLE IF NOT EXISTS usage (
                         timestamp REAL NOT NULL,
                         client_id TEXT NOT NULL,
@@ -124,11 +126,13 @@ class UsageStore(QuotaReservations):
                         status_code INTEGER NOT NULL,
                         latency_ms REAL NOT NULL,
                         text_chars INTEGER NOT NULL,
-                        voice TEXT, lang TEXT
+                        voice TEXT, lang TEXT, request_id TEXT
                     );
                     CREATE INDEX IF NOT EXISTS usage_time ON usage(timestamp);
                     CREATE INDEX IF NOT EXISTS usage_client_time ON usage(client_id, timestamp);
                 """)
+                if "request_id" not in {row[1] for row in db.execute("PRAGMA table_info(usage)")}:
+                    db.execute("ALTER TABLE usage ADD COLUMN request_id TEXT")
             self._initialized = True
         return sqlite3.connect(self.path)
 
@@ -148,10 +152,10 @@ class UsageStore(QuotaReservations):
         with self._recording(client_id, usage, status_code), closing(self._connect()) as db, db:
             db.execute(
                 """INSERT INTO usage
-                   (timestamp, client_id, endpoint, status_code, latency_ms, text_chars, voice, lang)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (timestamp, client_id, endpoint, status_code, latency_ms, text_chars, voice, lang, request_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (timestamp, client_id, endpoint, status_code, latency_ms,
-                 chars, usage.voice, usage.lang),
+                 chars, usage.voice, usage.lang, usage.request_id),
             )
             now = time.time()
             if now >= self._next_cleanup:
@@ -197,7 +201,7 @@ class UsageMiddleware:
 
         state = scope.setdefault("state", {})
         timestamp = time.time()
-        usage = state["usage"] = Usage(started_at=timestamp)
+        usage = state["usage"] = Usage(started_at=timestamp, request_id=state.get("request_id"))
         started = time.perf_counter()
         status = 500
         complete = False
@@ -234,4 +238,4 @@ class UsageMiddleware:
                 self.store.record, timestamp, client_id, endpoint, status, elapsed, usage,
             )
         except (OSError, sqlite3.Error):
-            log.exception("Could not record API usage")
+            log.exception("Could not record API usage request_id=%s", usage.request_id)

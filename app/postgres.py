@@ -179,9 +179,10 @@ class PostgresUsageStore(QuotaReservations):
         with self._recording(client_id, usage, status_code), _connection(self._url, OSError) as db:
             db.execute(
                 """INSERT INTO usage_events
-                   (created_at, client_id, endpoint, status_code, latency_ms, text_chars, voice, lang)
-                   VALUES (to_timestamp(%s), %s, %s, %s, %s, %s, %s, %s)""",
-                (timestamp, client_id, endpoint, status_code, latency_ms, chars, usage.voice, usage.lang),
+                   (created_at, client_id, endpoint, status_code, latency_ms, text_chars, voice, lang, request_id)
+                   VALUES (to_timestamp(%s), %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (timestamp, client_id, endpoint, status_code, latency_ms, chars,
+                 usage.voice, usage.lang, usage.request_id),
             )
             now = time.time()
             if now >= self._next_cleanup:
