@@ -494,11 +494,25 @@ recreating or starting the deployment.
 
 ## SaaS Simulator Mode
 
-The [SaaS Compose file](docker/docker-compose.saas.yml) currently provides PostgreSQL,
-Redis, MinIO and bucket initialization. Follow the [infrastructure guide](docker/README.saas.md)
-to generate a private `.env.saas`, start the services and check the bucket. Desktop
-and the existing CPU server continue to use local storage. Starting the infrastructure
-alone does not connect the API to it.
+The SaaS Compose stack runs the API and Batch worker in separate containers with
+PostgreSQL, Redis and MinIO. It applies database migrations and creates the MinIO
+bucket before starting the application. Run these commands from the repository root.
+
+```powershell
+python docker/init_saas_env.py
+python docker/init_saas_api_env.py
+python docker/init_saas_worker_env.py
+$composeArgs = @(
+    "--env-file", ".env.saas",
+    "-f", "docker/docker-compose.saas.yml",
+    "-f", "docker/docker-compose.saas-api.yml",
+    "-f", "docker/docker-compose.saas-worker.yml"
+)
+docker compose @composeArgs up -d --build vieneu-api vieneu-worker
+```
+
+The default API address is `http://127.0.0.1:18765`. See the [SaaS Compose guide](docker/README.saas-worker.md)
+for credentials, the Batch API, and restart checks.
 
 ### QA and benchmark
 
@@ -537,10 +551,11 @@ python tests/saas_services.py -v
 
 ### Full-stack demo checklist
 
-These checks require the SaaS adapters, migrated schema, a separate Worker,
-two API replicas, Caddy and the monitoring stack. Run only against a disposable
-demo environment. The runner creates random client IDs and revokes its own keys
-on exit. Usage records, revoked key metadata and generated objects may remain.
+The Batch check runs against the SaaS Compose stack above. The scale check needs
+two API replicas behind the demo gateway, and the monitoring check needs its own
+stack. Use a disposable demo environment. The runner creates random client IDs
+and revokes its own keys on exit. Usage records, revoked key metadata and
+generated objects may remain.
 
 Load `VIENEU_ADMIN_KEY`, `VIENEU_DATABASE_URL`, `VIENEU_REDIS_URL`,
 `VIENEU_S3_ENDPOINT`, `VIENEU_S3_BUCKET` and `VIENEU_S3_PRESIGN_SECONDS`
@@ -560,10 +575,9 @@ python -m benchmarks.saas_load batch --api "$GATEWAY"
 python -m benchmarks.saas_load plan --api "$GATEWAY"
 ```
 
-1. **Persistence.** On the local Compose demo only, add `--restart-api` to
-   the batch command. This explicitly runs `docker compose` to restart
-   `vieneu-api` after the job is ready. Confirm the original key still reads
-   the same job and usage. Check `restart_checked` is true.
+1. **Persistence.** After a job reaches `ready`, restart `vieneu-api` with
+   the same Compose files used to start the stack. Confirm the original key
+   still reads the same job and usage. [Worker guide](docker/README.saas-worker.md)
 2. **Shared limits.** Allow at least 20 CPU slots per replica and sufficient
    IP limits. The scale run alternates calls between replicas. Expect 10
    successes and 10 rejections per burst across both, 30 characters on

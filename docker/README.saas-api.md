@@ -68,9 +68,9 @@ trống giới hạn riêng. API sẽ tự lấy chính sách từ bảng plans.
 
 ## 4. Phạm vi và bước sau
 
-Đây là 1 API replica. Cấu hình S3, Batch dependencies và migration đã có,
-nhưng các HTTP Batch route vẫn dùng BatchManager local ở commit 082d4aa.
-Làm tiếp theo README.saas-worker.md để khởi chạy Worker, gateway và monitoring.
+Đây là cấu hình một API. Khi bật đủ PostgreSQL, Redis và S3, Batch API ghi
+job vào PostgreSQL và đưa job vào Redis. Chạy thêm worker để xử lý job.
+[Hướng dẫn Worker, gateway và monitoring](README.saas-worker.md)
 
 Dừng riêng API mà giữ toàn bộ volume:
 ```powershell

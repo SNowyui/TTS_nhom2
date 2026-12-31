@@ -4,13 +4,9 @@ Hợp đồng cho Desktop và Internal TTS Microservice. Ví dụ dùng `http://
 
 ## Phạm vi kiểm thử Mini-SaaS
 
-Trên bản `427e716`, [Compose SaaS](../docker/docker-compose.saas.yml) cung cấp
-PostgreSQL, Redis và MinIO. Các API hiện hành bên dưới vẫn dùng kho khóa và
-thống kê cục bộ. [Bộ kiểm thử TTS-5](../README.md#saas-simulator-mode) phân biệt
-kết quả trên một API với kiểm thử hai bản sao dùng chung Redis.
-
-Các điều kiện sau dùng để nghiệm thu **khi nhóm ghép đủ dịch vụ**. Chúng chưa
-được triển khai trong phiên bản này.
+Cấu hình [Compose SaaS](../docker/README.saas-worker.md) chạy API và worker riêng,
+với PostgreSQL, Redis và MinIO. [Bộ kiểm thử TTS-5](../README.md#saas-simulator-mode)
+phân biệt luồng Batch trên một API với kiểm thử hai bản sao dùng chung Redis.
 
 | Luồng | Điều kiện nghiệm thu |
 | --- | --- |
@@ -31,11 +27,15 @@ Các điều kiện sau dùng để nghiệm thu **khi nhóm ghép đủ dịch 
 | `VIENEU_METRICS_INCLUDE_CLIENT_ID` | Mặc định `true`. Đặt `false` để gộp các series Prometheus theo endpoint/status, không xuất nhãn `client_id`. Phản hồi JSON giữ nguyên cấu trúc và dữ liệu client. |
 | `VIENEU_DATABASE_URL` | Chế độ server dùng PostgreSQL cho khóa, gói và lịch sử. Khi bỏ trống, dùng JSON và SQLite. |
 | `VIENEU_REDIS_URL` | Chế độ server dùng Redis cho giới hạn lượt theo client và IP. Khi có cả PostgreSQL, Redis còn dùng chung hạn mức ký tự giữa các API. |
+| `VIENEU_S3_ENDPOINT` | Origin MinIO/S3 nội bộ. Kết hợp với `VIENEU_DATABASE_URL` và `VIENEU_REDIS_URL` để bật Batch SaaS ở chế độ server. |
+| `VIENEU_S3_PUBLIC_ENDPOINT` | Origin MinIO/S3 mà client truy cập được. API ký URL ngay trên origin này. Mặc định dùng `VIENEU_S3_ENDPOINT`. |
+| `VIENEU_S3_BUCKET`, `VIENEU_S3_PRESIGN_SECONDS` | Bucket riêng và thời hạn link tải. Mặc định `vieneu-audio` và `300` giây. |
 | `VIENEU_IP_RPM` | Số lượt tối đa trong 60 giây mỗi IP khi bật Redis. Mặc định `120`, phải là số nguyên dương. |
 | `VIENEU_CORS_ORIGINS` | Danh sách origin trình duyệt được phép, phân cách bằng dấu phẩy (ví dụ `https://app.example,https://admin.example`). Mặc định rỗng, không cho phép cross-origin. Không thêm dấu `/` sau hostname. |
-| `VIENEU_CPU_QUEUE_SIZE` | Số request được chờ ngoài một request CPU đang chạy; mặc định `4`, nhận số nguyên không âm. `POST /api/speech`, `POST /api/voices` và `POST /api/batch` dùng chung giới hạn này trong server mode trên CPU. Hết chỗ trả `429` và `Retry-After: 1`. Giá trị `0` cho phép một tác vụ CPU đang giữ suất. |
+| `VIENEU_CPU_QUEUE_SIZE` | Mặc định `4`, nhận số nguyên không âm. Ở server mode trên CPU, tổng hợp, clone giọng và Batch local dùng chung `VIENEU_CPU_QUEUE_SIZE + 1` suất. Batch SaaS dùng cùng giá trị để giới hạn job qua PostgreSQL. Hết chỗ trả `429` và `Retry-After: 1`. |
 | `VIENEU_WEBHOOK_ORIGINS` | Danh sách origin đích cho batch webhook, phân cách bằng dấu phẩy. Ví dụ `https://learning.example,http://worker:9000`. Chế độ desktop cũng chấp nhận đích loopback. |
 | `VIENEU_WEBHOOK_TIMEOUT` | Thời gian chờ kết nối và đọc phản hồi cho mỗi lần gửi webhook, tính bằng giây. Mặc định `5`. |
+| `VIENEU_BATCH_WEBHOOK_KEY` | Khóa Fernet dùng chung giữa API và worker. Cần cấu hình để Batch SaaS nhận `webhook_secret`. |
 
 `GET /` trả giao diện HTML. Đặt tài nguyên giao diện trong `app/static/` và tham chiếu qua `/static/<đường-dẫn-tương-đối>`.
 
@@ -325,11 +325,13 @@ CORS cho phép các origin trong `VIENEU_CORS_ORIGINS`. Trình duyệt có thể
 | --- | --- |
 | `POST /api/batch/preview` | Multipart với `file` (`.txt`, `.srt`, `.docx`) hoặc `text` (văn bản dán). Trả `200` với `format` và mảng `segments`. Có thể preview trong khi model đang tải. |
 | `POST /api/batch` | Cùng trường `file` hoặc `text` như preview. Nhận `voice`, `output` (`wav` cho một tệp hoặc `zip` cho một tệp mỗi đoạn), `format` (`wav`, `mp3` hoặc `ogg`), `webhook_url` và `webhook_secret` tùy chọn. `output` và `format` mặc định là `wav`. Trả `202` với trạng thái tác vụ. |
-| `GET /api/batch/{id}` | Trả `id`, `state`, `completed`, `total`, `cancel_requested`, `overflow_cues` và `error`. Trạng thái gồm `queued`, `running`, `ready`, `cancelled` và `error`. Khi `ready`, trả thêm `result_url`. |
+| `GET /api/batch/{id}` | Trả `id`, `state`, `completed`, `total`, `cancel_requested`, `overflow_cues` và `error`. Trạng thái gồm `queued`, `running`, `ready`, `cancelled` và `error`. Khi `ready`, trả thêm `result_url`. Ở chế độ SaaS, đó là link MinIO có chữ ký và `expires_in` cho biết hạn còn lại theo giây lúc phát link. |
 | `GET /api/batch/{id}/result` | Trả tệp tải xuống với MIME `audio/wav`, `audio/mpeg`, `audio/ogg` hoặc `application/zip`. Tác vụ chưa có kết quả trả `409`. |
 | `DELETE /api/batch/{id}` | Nhận yêu cầu hủy và trả `202` với trạng thái tác vụ. Kiểm tra lại `GET /api/batch/{id}` để xác nhận `cancelled`. Tác vụ đã ở `ready` hoặc `error` trả `409`. |
 
-ID chưa tồn tại hoặc đã hết hạn trả `404`. Upload file quá 10 MiB trả `413`. Batch có một worker và giới hạn job đang hoạt động bằng `VIENEU_CPU_QUEUE_SIZE + 1`. Batch dùng cùng khóa CPU với tổng hợp và nhân bản giọng. Khi hàng đợi job hoặc hàng đợi webhook đầy, API có thể trả `429` với `detail` lần lượt là `batch queue is full` hoặc `batch webhook queue is full`. Hủy dừng sau khung inference đang chạy, hoặc dừng ngay khi job đang chờ khóa. Kết quả và bản ghi hết hạn sau một giờ kể từ khi job kết thúc. File đang được tải giữ đến khi tải xong. Kết quả được lưu tạm trong `DATA/batch`.
+ID chưa tồn tại hoặc đã hết hạn trả `404`. Trong SaaS, job thuộc client khác cũng trả `404`. Upload file quá 10 MiB trả `413`. Hàng đợi Batch SaaS đầy trả `429` với `code=queue_full` và `Retry-After: 1`. Kho dữ liệu Batch không khả dụng trả `503`. Hủy job đang chạy dừng tại điểm kiểm tra hủy tiếp theo. Job đang chờ có thể hủy ngay. Kết quả và bản ghi được giữ trong một giờ sau khi job kết thúc.
+
+Batch local giữ kết quả trong `DATA/batch` và dùng khóa CPU chung với tổng hợp và clone giọng. Hàng đợi job hoặc webhook local đầy có thể trả `429`. Với Batch SaaS, worker ghi tệp vào MinIO và trạng thái vào PostgreSQL. Client có thể gọi lại `GET /api/batch/{id}` để lấy link mới trong thời gian lưu kết quả. Route `/result` tiếp tục phục vụ tải qua API với khóa của chủ job.
 
 ### Cảnh báo tràn thời lượng phụ đề SRT (overflow_cues)
 
