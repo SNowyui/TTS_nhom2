@@ -63,9 +63,11 @@ from .batch import (
     BatchFormat,
     BatchManager,
     BatchNotFound,
+    BatchUnavailable,
     Document,
     parse_document,
 )
+from .batch_saas import BatchSaaSConfig, SaaSBatchManager
 from .download import bundle_ready, ensure_models
 from .japanese import (
     JAPANESE_VOICES,
@@ -77,6 +79,7 @@ from .japanese import (
 )
 from .metrics import METRICS, MetricsMiddleware
 from .settings import CPU_PRECISIONS, DEFAULT_VOICE, Settings, environment_precision, read_settings, write_settings
+from .storage import StorageUnavailable
 from .usage import CharacterQuotaExceeded, UsageMiddleware, UsageStore
 
 if TYPE_CHECKING:
@@ -693,9 +696,15 @@ async def lifespan(app: FastAPI):
         )
 
     DATA.mkdir(parents=True, exist_ok=True)
-    batches = BatchManager(DATA / "batch", capacity=CPU_QUEUE.capacity, webhook_timeout=_webhook_timeout())
     stop_cleanup = asyncio.Event()
-    cleanup = asyncio.create_task(_expire_batches(batches, stop_cleanup))
+    cleanup = None
+    if DATABASE_URL and REDIS_URL and os.getenv("VIENEU_S3_ENDPOINT", "").strip():
+        batches = await asyncio.to_thread(
+            SaaSBatchManager, DATA / "batch-api", CPU_QUEUE.capacity, BatchSaaSConfig.from_env(),
+        )
+    else:
+        batches = BatchManager(DATA / "batch", capacity=CPU_QUEUE.capacity, webhook_timeout=_webhook_timeout())
+        cleanup = asyncio.create_task(_expire_batches(batches, stop_cleanup))
     app.state.batches = batches
     stop_loading = threading.Event()
     prefer = app.state.prefer
@@ -720,8 +729,9 @@ async def lifespan(app: FastAPI):
             STATE.japanese_stop.set()
             japanese_runtime = STATE.japanese_runtime
             STATE.japanese_runtime = None
-        stop_cleanup.set()
-        await cleanup
+        if cleanup is not None:
+            stop_cleanup.set()
+            await cleanup
         await asyncio.to_thread(batches.close)
         if REDIS_LIMITER is not None:
             await asyncio.to_thread(REDIS_LIMITER.close)
@@ -1216,10 +1226,17 @@ def clone_voice(name: str = Form(...), audio: UploadFile = File(...)):
     return {"ok": True, "voices": rt.voices()}
 
 
-def _batch_manager() -> BatchManager:
+def _batch_manager() -> BatchManager | SaaSBatchManager:
     if app.state.batches is None:
         raise HTTPException(503, "batch worker is unavailable")
     return app.state.batches
+
+
+def _batch_client_id(request: Request | None) -> str:
+    client = getattr(request.state, "client", None) if request is not None else None
+    if client is None:
+        raise HTTPException(401, "Missing or invalid X-API-Key")
+    return client.client_id
 
 
 def _document(file: UploadFile | None, text: str | None) -> Document:
@@ -1232,10 +1249,14 @@ def _document(file: UploadFile | None, text: str | None) -> Document:
 
 
 @app.exception_handler(BatchError)
-async def batch_error(_request, exc: BatchError):
-    codes = {BatchNotFound: 404, BatchConflict: 409, BatchBusy: 429}
+@app.exception_handler(StorageUnavailable)
+async def batch_error(_request, exc: BatchError | StorageUnavailable):
+    codes = {BatchNotFound: 404, BatchConflict: 409, BatchBusy: 429, BatchUnavailable: 503, StorageUnavailable: 503}
+    body = {"detail": str(exc)}
+    if isinstance(exc, BatchBusy) and exc.code:
+        body["code"] = exc.code
     headers = {"Retry-After": "1"} if isinstance(exc, BatchBusy) else None
-    return JSONResponse({"detail": str(exc)}, status_code=codes[type(exc)], headers=headers)
+    return JSONResponse(body, status_code=codes[type(exc)], headers=headers)
 
 
 @upload_router.post("/api/batch/preview")
@@ -1284,27 +1305,33 @@ def create_batch(
         raise HTTPException(413, "Batch exceeds the plan character limit")
     _track_text(request, chars, voice, "ja" if japanese else "vi")
     _reserve_text_quota(request)
-    if japanese:
-        runtime = _japanese_runtime()
 
     lease = None
-    backend = STATE.backend
-
-    if (
-        MODE == "server"
-        and backend is not None
-        and backend.device == "cpu"
-    ):
-        lease = CPU_QUEUE.try_acquire()
-
-        if lease is None:
-            raise HTTPException(
-                status_code=429,
-                detail="CPU request queue is full",
-                headers={"Retry-After": "1"},
+    try:
+        batches = app.state.batches
+        if isinstance(batches, SaaSBatchManager):
+            return batches.start(
+                _batch_client_id(request),
+                document,
+                reference,
+                output,
+                audio_format=audio_format,
+                japanese=japanese,
+                webhook_url=callback,
+                webhook_secret=webhook_secret,
             )
 
-    try:
+        if japanese:
+            runtime = _japanese_runtime()
+        backend = STATE.backend
+        if MODE == "server" and backend is not None and backend.device == "cpu":
+            lease = CPU_QUEUE.try_acquire()
+            if lease is None:
+                raise HTTPException(
+                    status_code=429,
+                    detail="CPU request queue is full",
+                    headers={"Retry-After": "1"},
+                )
         result = _batch_manager().start(
             runtime,
             document,
@@ -1332,13 +1359,19 @@ app.include_router(upload_router)
 
 
 @app.get("/api/batch/{job_id}")
-def batch_status(job_id: str):
-    return _batch_manager().status(job_id)
+def batch_status(job_id: str, request: Request):
+    batches = _batch_manager()
+    if isinstance(batches, SaaSBatchManager):
+        return batches.status(job_id, _batch_client_id(request))
+    return batches.status(job_id)
 
 
 @app.delete("/api/batch/{job_id}", status_code=202)
-def cancel_batch(job_id: str):
-    return _batch_manager().cancel(job_id)
+def cancel_batch(job_id: str, request: Request):
+    batches = _batch_manager()
+    if isinstance(batches, SaaSBatchManager):
+        return batches.cancel(job_id, _batch_client_id(request))
+    return batches.cancel(job_id)
 
 
 class _BatchResult(FileResponse):
@@ -1355,8 +1388,12 @@ class _BatchResult(FileResponse):
 
 
 @app.get("/api/batch/{job_id}/result")
-def batch_result(job_id: str):
-    path, release = _batch_manager().borrow_result(job_id)
+def batch_result(job_id: str, request: Request):
+    batches = _batch_manager()
+    if isinstance(batches, SaaSBatchManager):
+        path, release = batches.borrow_result(job_id, _batch_client_id(request))
+    else:
+        path, release = batches.borrow_result(job_id)
     return _BatchResult(path, release, f"batch-{job_id}{path.suffix}")
 
 

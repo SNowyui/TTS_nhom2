@@ -7,7 +7,6 @@ from .batch import (
     BATCH_TTL_SECONDS, WEBHOOK_ATTEMPTS, BatchBusy, BatchConflict, BatchJobStore,
     BatchNotFound, BatchUnavailable,
 )
-from .postgres import _connection
 
 
 LEASE_SECONDS = 30
@@ -30,6 +29,8 @@ class PostgresBatchJobStore(BatchJobStore[dict]):
         self.url = url
 
     def _connect(self):
+        from .postgres import _connection
+
         return _connection(self.url, BatchUnavailable)
 
     def add(self, job: NewBatch, capacity: int) -> dict:

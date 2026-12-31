@@ -45,14 +45,22 @@ python docker/test_saas_api.py
 python docker/test_saas_worker.py
 ```
 
-Chỉ chạy test khi API và Worker healthy. Smoke test gửi một job qua
-SaaSBatchManager trực tiếp, xác minh Worker riêng xử lý, PostgreSQL lưu
-trạng thái và file WAV thực được đọc từ MinIO. Test dùng client riêng,
-thu hồi đúng key do test tạo; job và object test vẫn tồn tại để làm bằng
-chứng. Không in key, password hoặc URL có chữ ký. Test chỉ xác nhận adapter,
-không xác nhận POST /api/batch; route hiện vẫn dùng BatchManager local.
-Việc TTS-1 nối HTTP Batch routes, kiểm tra TTL qua client và hai API replica
-là giai đoạn sau. Không thay app/server.py trong gói này.
+Chạy test khi API và worker healthy. Smoke test gửi job qua
+`SaaSBatchManager`, kiểm tra worker xử lý, PostgreSQL lưu trạng thái và
+MinIO trả về WAV. Test tự thu hồi key đã tạo và giữ lại job cùng kết quả.
+
+Để kiểm tra qua HTTP, tạo API key theo gói `free` hoặc `pro`, dùng key đó
+gửi văn bản đến `POST /api/batch` và tra `GET /api/batch/{id}`. Khi job
+sẵn sàng, restart riêng container API.
+
+```powershell
+docker compose @composeArgs restart vieneu-api
+```
+
+Sau khi API healthy, dùng cùng ID và key để tra lại job. Tải WAV qua
+`result_url` rồi dùng lại chính link sau `expires_in` giây để kiểm tra
+HTTP `403`. Ca hồi quy tự động kiểm tra thêm quyền truy cập và hủy job.
+[Kiểm thử TTS-3](../docs/saas/tts3-worker.md#kiểm-thử-tts-3)
 
 ## 3. Gateway và Monitoring
 
