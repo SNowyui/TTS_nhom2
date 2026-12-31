@@ -6,6 +6,133 @@ import {
   fetchAdminUsage,
 } from './api.js';
 
+const ENABLE_MOCK_PLAN_UPGRADE = true;
+
+export function getPlanLabel(record) {
+  if (record?.client_id === 'legacy') return 'Legacy';
+  if (record?.plan_id === 'free') return 'Free';
+  if (record?.plan_id === 'pro') return 'Pro';
+  return 'Chưa xác định';
+}
+
+export function createPlanBadge(record) {
+  const badge = document.createElement('span');
+  badge.className = 'plan-badge';
+  badge.textContent = getPlanLabel(record);
+  return badge;
+}
+
+export function keyActionsDisabled(record) {
+  return record?.client_id === 'legacy' || Boolean(
+    record?.revoked ||
+    record?.revoked_at ||
+    record?.active === false ||
+    record?.status === 'revoked'
+  );
+}
+
+export function buildSnippet(language, origin = window.location.origin) {
+  const url = new URL('/api/speech', origin).href;
+
+  if (language === 'curl-bash') {
+    return [
+      `curl --fail-with-body --request POST "${url}" \\`,
+      '  --header "X-API-Key: ${VIENEU_API_KEY:?Set VIENEU_API_KEY}" \\',
+      '  --header "Content-Type: application/json" \\',
+      `  --data '{"text":"Xin chao tu VieNeu TTS","lang":"vi","stream":false,"format":"wav"}' \\`,
+      '  --output speech.wav',
+    ].join('\n');
+  }
+
+  if (language === 'python') {
+    return `import os
+import ssl
+import json
+import urllib.request
+
+url = ${JSON.stringify(url)}
+
+payload = {
+    "text": "Xin chao tu VieNeu TTS",
+    "lang": "vi",
+    "stream": False,
+    "format": "wav"
+}
+
+headers = {
+    "Content-Type": "application/json",
+    "X-API-Key": os.environ["VIENEU_API_KEY"]
+}
+
+request = urllib.request.Request(
+    url,
+    data=json.dumps(payload).encode("utf-8"),
+    headers=headers,
+    method="POST"
+)
+
+context = ssl.create_default_context(
+    cafile=os.environ.get("VIENEU_CA_FILE")
+)
+
+with urllib.request.urlopen(
+    request,
+    context=context,
+    timeout=300
+) as response:
+    with open("speech.wav", "wb") as audio:
+        audio.write(response.read())
+
+print("Saved speech.wav")`;
+  }
+
+  if (language === 'node') {
+    return `import { writeFile } from 'node:fs/promises';
+
+const apiKey = process.env.VIENEU_API_KEY;
+
+if (!apiKey) {
+  throw new Error('Missing VIENEU_API_KEY');
+}
+
+const response = await fetch(${JSON.stringify(url)}, {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-API-Key': apiKey
+  },
+  body: JSON.stringify({
+    text: 'Xin chao tu VieNeu TTS',
+    lang: 'vi',
+    stream: false,
+    format: 'wav'
+  })
+});
+
+if (!response.ok) {
+  throw new Error(await response.text());
+}
+
+const audio = Buffer.from(await response.arrayBuffer());
+await writeFile('speech.wav', audio);
+
+console.log('Saved speech.wav');`;
+  }
+
+  return [
+    '@{',
+    '    text = "Xin chao tu VieNeu TTS"',
+    '    lang = "vi"',
+    '    stream = $false',
+    '    format = "wav"',
+    '} | ConvertTo-Json -Compress |',
+    `    curl.exe --fail --request POST "${url}" \``,
+    '    --header "X-API-Key: $env:VIENEU_API_KEY" `',
+    '    --header "Content-Type: application/json" `',
+    "    --data-binary '@-' --output speech.wav",
+  ].join('\n');
+}
+
 export function initAdminPanel(apiKeyModal) {
   const $ = (id) => document.getElementById(id);
 
@@ -70,6 +197,7 @@ export function initAdminPanel(apiKeyModal) {
       btn.disabled =
         busy ||
         !unlocked ||
+        btn.dataset.legacy === 'true' ||
         btn.dataset.revoked === 'true';
     }
   }
@@ -151,6 +279,122 @@ export function initAdminPanel(apiKeyModal) {
       : 'Không có quyền';
   }
 
+  function createQuotaRow(table, label, limit) {
+    const row = document.createElement('tr');
+    const period = document.createElement('th');
+    const limitCell = document.createElement('td');
+    const usedCell = document.createElement('td');
+    const remainingCell = document.createElement('td');
+
+    period.scope = 'row';
+    period.textContent = label;
+    limitCell.textContent = formatQuota(limit);
+    usedCell.textContent = limit == null ? '—' : 'Đang tải…';
+    remainingCell.textContent =
+      limit == null ? 'Không giới hạn' : 'Đang tải…';
+
+    row.append(period, limitCell, usedCell, remainingCell);
+    table.appendChild(row);
+    return { limit, usedCell, remainingCell };
+  }
+
+  function createQuotaTable(record) {
+    const table = document.createElement('table');
+    table.className = 'admin-quota-table';
+
+    const head = document.createElement('thead');
+    const header = document.createElement('tr');
+
+    for (const label of ['Kỳ quota', 'Hạn mức', 'Đã dùng', 'Còn lại']) {
+      const cell = document.createElement('th');
+      cell.scope = 'col';
+      cell.textContent = label;
+      header.appendChild(cell);
+    }
+
+    head.appendChild(header);
+    table.appendChild(head);
+
+    const body = document.createElement('tbody');
+    table.appendChild(body);
+
+    const daily = createQuotaRow(
+      body,
+      'Ngày (UTC)',
+      record.daily_char_quota
+    );
+    const monthly = createQuotaRow(
+      body,
+      'Tháng (UTC)',
+      record.monthly_char_quota
+    );
+
+    return { table, daily, monthly };
+  }
+
+  async function loadQuotaUsage(record, quotaRows, errorNode) {
+    const hasDailyLimit = record.daily_char_quota != null;
+    const hasMonthlyLimit = record.monthly_char_quota != null;
+
+    if (!hasDailyLimit && !hasMonthlyLimit) return;
+
+    const now = new Date();
+    const end = now.toISOString();
+    const dayStart = new Date(Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate()
+    )).toISOString();
+    const monthStart = new Date(Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      1
+    )).toISOString();
+
+    try {
+      const [dailyUsage, monthlyUsage] = await Promise.all([
+        hasDailyLimit
+          ? fetchAdminUsage(keyInput.value, {
+            clientId: record.client_id,
+            start: dayStart,
+            end,
+          })
+          : Promise.resolve(null),
+        hasMonthlyLimit
+          ? fetchAdminUsage(keyInput.value, {
+            clientId: record.client_id,
+            start: monthStart,
+            end,
+          })
+          : Promise.resolve(null),
+      ]);
+
+      for (const [row, usage] of [
+        [quotaRows.daily, dailyUsage],
+        [quotaRows.monthly, monthlyUsage],
+      ]) {
+        if (!usage) continue;
+        const used = Number(usage.total_chars);
+        if (!Number.isSafeInteger(used) || used < 0) {
+          throw new Error('Máy chủ trả dữ liệu quota không hợp lệ.');
+        }
+        row.usedCell.textContent = formatQuota(used);
+        row.remainingCell.textContent = formatQuota(
+          Math.max(0, Number(row.limit) - used)
+        );
+      }
+    } catch (err) {
+      for (const row of [quotaRows.daily, quotaRows.monthly]) {
+        if (row.limit == null) continue;
+        row.usedCell.textContent = 'Không tải được';
+        row.remainingCell.textContent = 'Không xác định';
+      }
+      errorNode.hidden = false;
+      errorNode.textContent =
+        `Không tải được mức sử dụng quota: ${err?.message || 'Lỗi không xác định.'}`;
+    }
+  }
+
   function resetCreateForm() {
     clientInput.value = '';
     projectInput.value = '';
@@ -161,101 +405,6 @@ export function initAdminPanel(apiKeyModal) {
     for (const input of scopeInputs) {
       input.checked = true;
     }
-  }
-
-  function buildSnippet(language) {
-    const url = new URL(
-      '/api/speech',
-      window.location.origin
-    ).href;
-
-    if (language === 'python') {
-      return `import os
-import ssl
-import json
-import urllib.request
-
-url = ${JSON.stringify(url)}
-
-payload = {
-    "text": "Xin chao tu VieNeu TTS",
-    "lang": "vi",
-    "stream": False,
-    "format": "wav"
-}
-
-headers = {
-    "Content-Type": "application/json",
-    "X-API-Key": os.environ["VIENEU_API_KEY"]
-}
-
-request = urllib.request.Request(
-    url,
-    data=json.dumps(payload).encode("utf-8"),
-    headers=headers,
-    method="POST"
-)
-
-context = ssl.create_default_context(
-    cafile=os.environ.get("VIENEU_CA_FILE")
-)
-
-with urllib.request.urlopen(
-    request,
-    context=context,
-    timeout=300
-) as response:
-    with open("speech.wav", "wb") as audio:
-        audio.write(response.read())
-
-print("Saved speech.wav")`;
-    }
-
-    if (language === 'node') {
-      return `import { writeFile } from 'node:fs/promises';
-
-const apiKey = process.env.VIENEU_API_KEY;
-
-if (!apiKey) {
-  throw new Error('Missing VIENEU_API_KEY');
-}
-
-const response = await fetch(${JSON.stringify(url)}, {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'X-API-Key': apiKey
-  },
-  body: JSON.stringify({
-    text: 'Xin chao tu VieNeu TTS',
-    lang: 'vi',
-    stream: false,
-    format: 'wav'
-  })
-});
-
-if (!response.ok) {
-  throw new Error(await response.text());
-}
-
-const audio = Buffer.from(await response.arrayBuffer());
-await writeFile('speech.wav', audio);
-
-console.log('Saved speech.wav');`;
-    }
-
-    return [
-      '@{',
-      '    text = "Xin chao tu VieNeu TTS"',
-      '    lang = "vi"',
-      '    stream = $false',
-      '    format = "wav"',
-      '} | ConvertTo-Json -Compress |',
-      `    curl.exe --fail --request POST "${url}" \``,
-      '    --header "X-API-Key: $env:VIENEU_API_KEY" `',
-      '    --header "Content-Type: application/json" `',
-      "    --data-binary '@-' --output speech.wav",
-    ].join('\n');
   }
 
   function updateSnippet() {
@@ -347,6 +496,8 @@ console.log('Saved speech.wav');`;
       client.textContent =
         record.client_id || 'Unknown';
 
+      const planBadge = createPlanBadge(record);
+
       const detail = document.createElement('p');
       detail.className = 'hint';
 
@@ -368,14 +519,20 @@ console.log('Saved speech.wav');`;
       scopes.textContent =
         `Scopes: ${formatScopes(record.scopes)}`;
 
-      const quotas = document.createElement('p');
-      quotas.className = 'hint';
+      const quotaRows = createQuotaTable(record);
+      const quotaError = document.createElement('p');
+      quotaError.className = 'hint';
+      quotaError.hidden = true;
 
-      quotas.textContent =
-        `Quota ngày: ${formatQuota(record.daily_char_quota)} | ` +
-        `Quota tháng: ${formatQuota(record.monthly_char_quota)}`;
-
-      info.append(client, detail, scopes, quotas);
+      info.append(
+        client,
+        planBadge,
+        detail,
+        scopes,
+        quotaRows.table,
+        quotaError
+      );
+      void loadQuotaUsage(record, quotaRows, quotaError);
 
       // Legacy API keys are managed through environment variables.
       if (record.client_id === 'legacy') {
@@ -386,10 +543,6 @@ console.log('Saved speech.wav');`;
           'Key này được quản lý qua biến môi trường VIENEU_API_KEY.';
 
         info.appendChild(legacyNote);
-        row.appendChild(info);
-        keyList.appendChild(row);
-
-        continue;
       }
 
       const actions = document.createElement('div');
@@ -401,10 +554,12 @@ console.log('Saved speech.wav');`;
       rotateBtn.className = 'ghost';
       rotateBtn.textContent = 'Rotate Key';
       rotateBtn.dataset.revoked = String(revoked);
-      rotateBtn.disabled = revoked || busy || !unlocked;
+      rotateBtn.dataset.legacy = String(record.client_id === 'legacy');
+      rotateBtn.disabled =
+        keyActionsDisabled(record) || busy || !unlocked;
 
       rotateBtn.addEventListener('click', () => {
-        if (!unlocked || busy || revoked) return;
+        if (!unlocked || busy || keyActionsDisabled(record)) return;
 
         const confirmed = window.confirm(
           `Tạo key mới cho ${record.client_id}?\n` +
@@ -438,10 +593,12 @@ console.log('Saved speech.wav');`;
         : 'Thu hồi';
 
       revokeBtn.dataset.revoked = String(revoked);
-      revokeBtn.disabled = revoked || busy || !unlocked;
+      revokeBtn.dataset.legacy = String(record.client_id === 'legacy');
+      revokeBtn.disabled =
+        keyActionsDisabled(record) || busy || !unlocked;
 
       revokeBtn.addEventListener('click', () => {
-        if (!unlocked || busy || revoked) return;
+        if (!unlocked || busy || keyActionsDisabled(record)) return;
 
         if (!window.confirm(
           `Thu hồi API Key của ${record.client_id}?`
@@ -460,6 +617,24 @@ console.log('Saved speech.wav');`;
       });
 
       actions.append(rotateBtn, revokeBtn);
+
+      if (ENABLE_MOCK_PLAN_UPGRADE && record.plan_id === 'free') {
+        const upgradeBtn = document.createElement('button');
+        upgradeBtn.type = 'button';
+        upgradeBtn.className = 'ghost';
+        upgradeBtn.textContent = 'Nâng cấp gói (mock)';
+        upgradeBtn.dataset.revoked = String(revoked);
+        upgradeBtn.dataset.legacy = String(record.client_id === 'legacy');
+        upgradeBtn.disabled = busy || !unlocked || revoked;
+        upgradeBtn.addEventListener('click', () => {
+          if (!unlocked || busy || keyActionsDisabled(record)) return;
+          showStatus(
+            'Mock: API đổi gói chưa được backend hỗ trợ; gói chưa thay đổi.'
+          );
+        });
+        actions.appendChild(upgradeBtn);
+      }
+
       row.append(info, actions);
 
       keyList.appendChild(row);

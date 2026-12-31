@@ -1,0 +1,496 @@
+{
+  "uid": "vieneu-monitoring",
+  "title": "VieNeu Mini-SaaS • API & Worker Monitoring",
+  "description": "Metrics thực của API, Worker và Prometheus. Batch Worker đếm trạng thái job trong PostgreSQL; không cộng chung số liệu Batch local của API.",
+  "schemaVersion": 39,
+  "version": 3,
+  "timezone": "browser",
+  "refresh": "15s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "tags": [
+    "vieneu",
+    "api",
+    "monitoring",
+    "worker"
+  ],
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "title": "API đang hoạt động",
+      "description": "1 = thu thập thành công; 0 = không thu thập được.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"vieneu-api\"}",
+          "legendFormat": "{{instance}}",
+          "range": false,
+          "instant": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Prometheus đang hoạt động",
+      "description": "Trạng thái tự giám sát của Prometheus.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"prometheus\"}",
+          "legendFormat": "{{instance}}",
+          "range": false,
+          "instant": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 10,
+      "title": "Worker đang hoạt động",
+      "description": "1 = Prometheus thu thập được metrics; xem health check để xác nhận readiness.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"vieneu-worker\"}",
+          "legendFormat": "{{instance}}",
+          "range": false,
+          "instant": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Yêu cầu API / giây",
+      "description": "Tốc độ yêu cầu trung bình 5 phút, không tính health check.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_requests_total{job=\"vieneu-api\",endpoint!=\"/api/health\"}[5m]))",
+          "legendFormat": "Requests/s",
+          "range": true,
+          "instant": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "HTTP 429 / giây",
+      "description": "Yêu cầu bị giới hạn; chỉ có series sau khi phát sinh 429.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_requests_429_total{job=\"vieneu-api\",endpoint!=\"/api/health\"}[5m]))",
+          "legendFormat": "429/s",
+          "range": true,
+          "instant": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "HTTP 5xx / giây",
+      "description": "Lỗi phía máy chủ; chỉ có series sau khi phát sinh lỗi.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_requests_total{job=\"vieneu-api\",endpoint!=\"/api/health\",status_code=~\"5..\"}[5m]))",
+          "legendFormat": "5xx/s",
+          "range": true,
+          "instant": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "title": "Độ trễ trung bình theo endpoint",
+      "description": "Tổng thời gian chia số yêu cầu trong 5 phút; không phải p95.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (endpoint) (rate(http_request_latency_seconds_sum{job=\"vieneu-api\",endpoint!=\"/api/health\"}[5m])) / sum by (endpoint) (rate(http_request_latency_seconds_count{job=\"vieneu-api\",endpoint!=\"/api/health\"}[5m]))",
+          "legendFormat": "{{endpoint}}",
+          "range": true,
+          "instant": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "title": "Độ sâu hàng đợi CPU",
+      "description": "Số yêu cầu CPU đã được chấp nhận và chưa được giải phóng.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cpu_queue_depth{job=\"vieneu-api\"}",
+          "legendFormat": "{{instance}}",
+          "range": true,
+          "instant": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "Độ sâu hàng đợi Batch SaaS",
+      "description": "Số job queued trong PostgreSQL, không phải chiều dài Redis Stream.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "batch_queue_depth{job=\"vieneu-worker\"}",
+          "legendFormat": "{{instance}}",
+          "range": true,
+          "instant": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "Batch SaaS theo trạng thái (Worker)",
+      "description": "Số job trong PostgreSQL theo trạng thái. Không cộng với Batch local trên API.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 29
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "batch_jobs_by_status{job=\"vieneu-worker\"}",
+          "legendFormat": "{{status}}",
+          "range": true,
+          "instant": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "title": "Webhook SaaS theo kết quả (Worker)",
+      "description": "Số lượt gửi webhook của Worker trong 5 phút theo kết quả.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vieneu-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 29
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (increase(webhooks_total{job=\"vieneu-worker\"}[5m]))",
+          "legendFormat": "{{outcome}}",
+          "range": true,
+          "instant": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vieneu-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Chưa có dữ liệu"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    }
+  ]
+}

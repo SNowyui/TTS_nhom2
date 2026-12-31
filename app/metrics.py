@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
 from collections import Counter
@@ -10,6 +11,19 @@ from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 MAX_CLIENT_IDS = 1000
+
+
+def _client_id_label_enabled() -> bool:
+    value = os.getenv(
+        "VIENEU_METRICS_INCLUDE_CLIENT_ID", "true"
+    ).strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(
+        "VIENEU_METRICS_INCLUDE_CLIENT_ID must be a boolean value"
+    )
 
 
 def _escape_label(value: str) -> str:
@@ -21,7 +35,8 @@ def _sample(value: int | float) -> str:
 
 
 class Metrics:
-    def __init__(self) -> None:
+    def __init__(self, include_client_id_label: bool = True) -> None:
+        self.include_client_id_label = include_client_id_label
         self._lock = threading.Lock()
         self._client_ids: set[str] = set()
         self._requests: Counter[tuple[str, int, str]] = Counter()
@@ -105,27 +120,46 @@ class Metrics:
     def to_prometheus(self) -> str:
         snapshot = self.snapshot()
         lines = [
-            "# HELP http_requests_total Total HTTP requests by endpoint, status, and client.",
+            "# HELP http_requests_total Total HTTP requests by endpoint, status, and client when enabled.",
             "# TYPE http_requests_total counter",
         ]
-        for item in snapshot["requests"]:
-            labels = (
-                f'endpoint="{_escape_label(item["endpoint"])}",'
-                f'status_code="{item["status_code"]}",'
-                f'client_id="{_escape_label(item["client_id"])}"'
-            )
-            lines.append(f"http_requests_total{{{labels}}} {item['count']}")
+        if self.include_client_id_label:
+            for item in snapshot["requests"]:
+                labels = (
+                    f'endpoint="{_escape_label(item["endpoint"])}",'
+                    f'status_code="{item["status_code"]}",'
+                    f'client_id="{_escape_label(item["client_id"])}"'
+                )
+                lines.append(f"http_requests_total{{{labels}}} {item['count']}")
+        else:
+            requests: Counter[tuple[str, int]] = Counter()
+            for item in snapshot["requests"]:
+                requests[(item["endpoint"], item["status_code"])] += item["count"]
+            for (endpoint, status_code), count in sorted(requests.items()):
+                labels = (
+                    f'endpoint="{_escape_label(endpoint)}",'
+                    f'status_code="{status_code}"'
+                )
+                lines.append(f"http_requests_total{{{labels}}} {count}")
 
         lines.extend([
-            "# HELP http_requests_429_total HTTP 429 responses by endpoint and client.",
+            "# HELP http_requests_429_total HTTP 429 responses by endpoint and client when enabled.",
             "# TYPE http_requests_429_total counter",
         ])
-        for item in snapshot["requests_429"]:
-            labels = (
-                f'endpoint="{_escape_label(item["endpoint"])}",'
-                f'client_id="{_escape_label(item["client_id"])}"'
-            )
-            lines.append(f"http_requests_429_total{{{labels}}} {item['count']}")
+        if self.include_client_id_label:
+            for item in snapshot["requests_429"]:
+                labels = (
+                    f'endpoint="{_escape_label(item["endpoint"])}",'
+                    f'client_id="{_escape_label(item["client_id"])}"'
+                )
+                lines.append(f"http_requests_429_total{{{labels}}} {item['count']}")
+        else:
+            requests_429: Counter[str] = Counter()
+            for item in snapshot["requests_429"]:
+                requests_429[item["endpoint"]] += item["count"]
+            for endpoint, count in sorted(requests_429.items()):
+                label = f'endpoint="{_escape_label(endpoint)}"'
+                lines.append(f"http_requests_429_total{{{label}}} {count}")
 
         lines.extend([
             "# HELP http_request_latency_seconds_avg Average request latency by endpoint.",
@@ -170,7 +204,7 @@ class Metrics:
         return "\n".join(lines) + "\n"
 
 
-METRICS = Metrics()
+METRICS = Metrics(include_client_id_label=_client_id_label_enabled())
 
 
 class MetricsMiddleware:

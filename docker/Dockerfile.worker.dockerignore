@@ -1,0 +1,17 @@
+# Do not send private env files, data, caches or Git history into the build.
+**
+!requirements.txt
+!requirements-saas.txt
+!requirements-batch.txt
+!worker.py
+!app/
+!app/**
+!docker/
+!docker/Dockerfile.worker
+!docker/Dockerfile.worker.dockerignore
+**/__pycache__/
+**/*.pyc
+**/.env
+**/.env.*
+**/*.pem
+**/*.key

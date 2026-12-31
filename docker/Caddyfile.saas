@@ -1,0 +1,20 @@
+# Local demo only; TLS certificates are issued by Caddy's internal CA.
+{
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+http://localhost {
+	redir https://localhost:{$SAAS_HTTPS_PORT:18443}{uri} 308
+}
+
+https://localhost {
+	tls internal
+	reverse_proxy vieneu-api:8765 {
+		flush_interval 100ms
+		transport http {
+			dial_timeout 10s
+			response_header_timeout 10m
+		}
+	}
+}
